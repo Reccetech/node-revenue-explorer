@@ -1,6 +1,6 @@
 # node-income-explorer
 
-A tool to understand Hedera Node revenue. 
+A tool to help understand Hedera Node revenue. 
 
 A Hedera node account receives several kinds of HBAR — transaction
 fees, a daily consensus node reward, a daily block node reward, staking
