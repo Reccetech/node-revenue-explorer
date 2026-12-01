@@ -1,0 +1,7 @@
+reports/*.html
+reports/*.csv
+__pycache__/
+*.pyc
+.venv/
+venv/
+.cache/
