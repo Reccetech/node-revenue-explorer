@@ -1,17 +1,15 @@
 # node-income-explorer
 
-See what a Hedera consensus node account actually earned, and from which
-source, without reading mirror node JSON by hand.
+A tool to understand Hedera Node revenue. 
 
-A Hedera node account receives several kinds of HBAR credit — transaction
+A Hedera node account receives several kinds of HBAR — transaction
 fees, a daily consensus node reward, a daily block node reward, staking
 rewards, and ordinary transfers — all as plain HBAR into the same account.
 The only way to tell them apart is to look at which account paid each
 credit. This tool does that classification for you and writes the result as
 an HTML report you can open in any browser.
 
-It reads only from the public Hedera mainnet mirror node. It needs no API
-key and never signs or submits anything.
+This tool gets data from the public Hedera mainnet mirror node. 
 
 Full background on why each credit looks the way it does is in
 [`docs/node-payment-model.md`](docs/node-payment-model.md).
