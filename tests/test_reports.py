@@ -7,9 +7,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from node_income_explorer.csv_report import write_csv  # noqa: E402
-from node_income_explorer.html_report import render_date_range_report, render_transaction_report  # noqa: E402
-from node_income_explorer.income import summarize_by_category  # noqa: E402
+from node_revenue_explorer.csv_report import write_csv  # noqa: E402
+from node_revenue_explorer.html_report import render_date_range_report, render_transaction_report  # noqa: E402
+from node_revenue_explorer.income import summarize_by_category  # noqa: E402
 
 
 class HtmlReportTests(unittest.TestCase):
@@ -31,7 +31,7 @@ class HtmlReportTests(unittest.TestCase):
         self.assertIn("accounting or tax advice", html)
         self.assertIn("What do the Income categories mean?", html)
         self.assertIn("mixed_review", html)
-        self.assertIn("Hedera Node Income Explorer", html)
+        self.assertIn("Hedera Node Revenue Explorer", html)
         self.assertIn('class="hero"', html)
         self.assertIn('class="stat-tiles"', html)
         self.assertIn('badge-fee_revenue', html)

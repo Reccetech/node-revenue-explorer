@@ -1,4 +1,4 @@
-# node-income-explorer
+# node-revenue-explorer
 
 A tool to help understand Hedera Node revenue. 
 

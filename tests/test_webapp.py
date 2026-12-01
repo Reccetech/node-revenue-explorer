@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from node_income_explorer import webapp  # noqa: E402
+from node_revenue_explorer import webapp  # noqa: E402
 
 NODE = "0.0.3"
 
@@ -38,7 +38,7 @@ class WebappHandlerTests(unittest.TestCase):
         self.assertIn('action="/report"', body)
         self.assertIn('action="/transaction"', body)
 
-    @patch("node_income_explorer.webapp.income_by_day")
+    @patch("node_revenue_explorer.webapp.income_by_day")
     def test_report_endpoint_renders_requested_node_and_prefills_form(self, mock_income_by_day):
         from datetime import date
         mock_income_by_day.return_value = ({(date(2026, 1, 1), "node_fee_daily"): [1000, 1]}, 1)
@@ -56,7 +56,7 @@ class WebappHandlerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("Enter a node account", body)
 
-    @patch("node_income_explorer.webapp.lookup_transaction")
+    @patch("node_revenue_explorer.webapp.lookup_transaction")
     def test_transaction_endpoint_renders_result(self, mock_lookup):
         mock_lookup.return_value = (None, [], False)
 

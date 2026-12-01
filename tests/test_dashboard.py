@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from node_income_explorer import cache, dashboard  # noqa: E402
+from node_revenue_explorer import cache, dashboard  # noqa: E402
 
 NODE = "0.0.3"
 OTHER = "0.0.4"
@@ -62,12 +62,12 @@ class RenderDashboardTests(unittest.TestCase):
         self.assertIn("node_fee_daily", payload["category"])
 
         self.assertIn("What do the Income categories mean?", html_text)
-        self.assertIn("Hedera Node Income Explorer", html_text)
+        self.assertIn("Hedera Node Revenue Explorer", html_text)
         self.assertIn('id="theme-toggle"', html_text)
 
     def test_handles_empty_rows_without_crashing(self):
         html_text = dashboard.render_dashboard([], "1000000000.0", "https://mainnet.mirrornode.hedera.com", [])
-        self.assertIn("Node Income Explorer", html_text)
+        self.assertIn("Node Revenue Explorer", html_text)
 
 
 if __name__ == "__main__":

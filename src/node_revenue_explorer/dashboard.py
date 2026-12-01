@@ -75,13 +75,13 @@ def render_dashboard(rows, cutover_ts, mirror_url, node_directory):
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Dashboard - Hedera Node Income Explorer</title>
+<title>Dashboard - Hedera Node Revenue Explorer</title>
 <style>{STYLE}{DASHBOARD_STYLE}</style>
 <script>{THEME_RESTORE_JS}</script>
 </head>
 <body>
 <div class="app-header">
-<h1 class="brand">Hedera Node Income Explorer</h1>
+<h1 class="brand">Hedera Node Revenue Explorer</h1>
 <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Toggle dark mode">Dark mode</button>
 </div>
 <script type="application/json" id="embedded-data">{data_json}</script>

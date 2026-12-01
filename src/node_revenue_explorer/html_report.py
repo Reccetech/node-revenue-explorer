@@ -356,13 +356,13 @@ def _page(title, body, form_html=""):
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>{_e(title)} - Hedera Node Income Explorer</title>
+<title>{_e(title)} - Hedera Node Revenue Explorer</title>
 <style>{STYLE}</style>
 <script>{THEME_RESTORE_JS}</script>
 </head>
 <body>
 <div class="app-header">
-<h1 class="brand">Hedera Node Income Explorer</h1>
+<h1 class="brand">Hedera Node Revenue Explorer</h1>
 <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Toggle dark mode">Dark mode</button>
 </div>
 <div class="page-subtitle">{_e(title)}</div>

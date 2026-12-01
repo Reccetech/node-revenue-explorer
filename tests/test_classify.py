@@ -4,7 +4,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from node_income_explorer.classify import classify, is_node_revenue  # noqa: E402
+from node_revenue_explorer.classify import classify, is_node_revenue  # noqa: E402
 
 NODE = "0.0.3"
 FEE_COLLECTION = "0.0.802"

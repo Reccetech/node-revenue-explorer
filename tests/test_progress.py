@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from node_income_explorer import progress  # noqa: E402
+from node_revenue_explorer import progress  # noqa: E402
 
 
 class FormatDurationTests(unittest.TestCase):
@@ -26,7 +26,7 @@ class EstimateTests(unittest.TestCase):
     def test_no_ranges_returns_zero(self):
         self.assertEqual(progress.estimate("0.0.3", []), (0, 0.0))
 
-    @patch("node_income_explorer.progress.sample_pages_per_day")
+    @patch("node_revenue_explorer.progress.sample_pages_per_day")
     def test_extrapolates_pages_across_all_ranges(self, mock_sample):
         mock_sample.return_value = (5, 2.0)  # 5 pages/day, 2s/page
         ranges = [("2026-01-01", "2026-01-04"), ("2026-02-01", "2026-02-06")]  # 3 + 5 = 8 days

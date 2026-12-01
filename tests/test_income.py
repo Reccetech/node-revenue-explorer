@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from node_income_explorer import income  # noqa: E402
+from node_revenue_explorer import income  # noqa: E402
 
 NODE = "0.0.3"
 FEE_COLLECTION = "0.0.802"
@@ -62,8 +62,8 @@ class SummarizeByCategoryTests(unittest.TestCase):
 
 
 class IncomeByDayWindowingTests(unittest.TestCase):
-    @patch("node_income_explorer.income.get_node")
-    @patch("node_income_explorer.income.paginate")
+    @patch("node_revenue_explorer.income.get_node")
+    @patch("node_revenue_explorer.income.paginate")
     def test_concurrent_windows_aggregate_to_the_same_totals_as_one_window(self, mock_paginate, mock_get_node):
         mock_get_node.return_value = None
 
@@ -113,8 +113,8 @@ class IncomeByDaySourcingTests(unittest.TestCase):
     """income_by_day's cache/live-fetch orchestration, isolated from the actual
     HTTP/pagination layer by mocking cache_mod and _live_fetch_ranges directly."""
 
-    @patch("node_income_explorer.income._live_fetch_ranges")
-    @patch("node_income_explorer.income.cache_mod")
+    @patch("node_revenue_explorer.income._live_fetch_ranges")
+    @patch("node_revenue_explorer.income.cache_mod")
     def test_cache_fully_covering_the_request_skips_live_fetch_entirely(self, mock_cache, mock_live_fetch):
         mock_cache.missing_ranges.return_value = []
         mock_cache.load.return_value = {(date(2026, 1, 1), "node_fee_daily"): [1000, 1]}
@@ -126,8 +126,8 @@ class IncomeByDaySourcingTests(unittest.TestCase):
         self.assertEqual(totals, {(date(2026, 1, 1), "node_fee_daily"): [1000, 1]})
         self.assertEqual(seen, 1)
 
-    @patch("node_income_explorer.income._live_fetch_ranges")
-    @patch("node_income_explorer.income.cache_mod")
+    @patch("node_revenue_explorer.income._live_fetch_ranges")
+    @patch("node_revenue_explorer.income.cache_mod")
     def test_gap_triggers_live_fetch_and_is_cached(self, mock_cache, mock_live_fetch):
         mock_cache.missing_ranges.return_value = [("2026-01-01", "2026-01-02")]
         mock_cache.load.return_value = {(date(2026, 1, 1), "node_fee_daily"): [2000, 2]}
@@ -151,8 +151,8 @@ class LookupTransactionTests(unittest.TestCase):
             "staking_reward_transfers": [],
         }
 
-    @patch("node_income_explorer.income.get_node")
-    @patch("node_income_explorer.income.api_get")
+    @patch("node_revenue_explorer.income.get_node")
+    @patch("node_revenue_explorer.income.api_get")
     def test_unrelated_transaction_reports_not_related(self, mock_api_get, mock_get_node):
         mock_api_get.return_value = {"transactions": [self._tx([("0.0.1234", -10), ("0.0.5678", 10)])]}
         mock_get_node.return_value = None  # neither account is a known node
@@ -161,8 +161,8 @@ class LookupTransactionTests(unittest.TestCase):
         self.assertFalse(related)
         self.assertEqual(results, [])
 
-    @patch("node_income_explorer.income.get_node")
-    @patch("node_income_explorer.income.api_get")
+    @patch("node_revenue_explorer.income.get_node")
+    @patch("node_revenue_explorer.income.api_get")
     def test_node_credited_but_not_node_income_is_still_reported(self, mock_api_get, mock_get_node):
         # Real case found against live mainnet data: an HCS topic custom fee happened to
         # credit a node's account directly and credit 0.0.801 too, but 0.0.801 was
@@ -184,8 +184,8 @@ class LookupTransactionTests(unittest.TestCase):
         self.assertTrue(related)
         self.assertEqual(results, [{"node_account": NODE, "parts": [("other_credit", 4422)]}])
 
-    @patch("node_income_explorer.income.get_node")
-    @patch("node_income_explorer.income.api_get")
+    @patch("node_revenue_explorer.income.get_node")
+    @patch("node_revenue_explorer.income.api_get")
     def test_node_fee_transaction_is_related(self, mock_api_get, mock_get_node):
         mock_api_get.return_value = {
             "transactions": [self._tx([(FEE_COLLECTION, -1000), (NODE, 1000)])]
@@ -196,7 +196,7 @@ class LookupTransactionTests(unittest.TestCase):
         self.assertTrue(related)
         self.assertEqual(results, [{"node_account": NODE, "parts": [("node_fee_daily", 1000)]}])
 
-    @patch("node_income_explorer.income.api_get")
+    @patch("node_revenue_explorer.income.api_get")
     def test_transaction_not_found(self, mock_api_get):
         mock_api_get.return_value = {"transactions": []}
         tx, results, related = income.lookup_transaction("0.0.3-1-0", None)

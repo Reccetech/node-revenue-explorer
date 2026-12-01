@@ -7,7 +7,7 @@ import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from node_income_explorer import mirror  # noqa: E402
+from node_revenue_explorer import mirror  # noqa: E402
 
 
 class ConfigurePoolTests(unittest.TestCase):

@@ -91,7 +91,7 @@ class Handler(BaseHTTPRequestHandler):
 def serve(port=DEFAULT_PORT, open_browser=True):
     server = HTTPServer(("127.0.0.1", port), Handler)
     url = f"http://127.0.0.1:{port}/"
-    mirror.log(f"Serving node-income-explorer at {url} (Ctrl+C to stop)")
+    mirror.log(f"Serving node-revenue-explorer at {url} (Ctrl+C to stop)")
     mirror.log(
         "If an AI agent ran this command for you and the URL above doesn't load, "
         "run `python run.py --serve` yourself in a terminal you control instead - "

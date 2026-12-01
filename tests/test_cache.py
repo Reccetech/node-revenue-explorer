@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from node_income_explorer import cache  # noqa: E402
+from node_revenue_explorer import cache  # noqa: E402
 
 NODE = "0.0.3"
 

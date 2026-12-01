@@ -1,4 +1,4 @@
-"""node-income-explorer command line entry point.
+"""node-revenue-explorer command line entry point.
 
 Examples
   python run.py --node-account 0.0.3

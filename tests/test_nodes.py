@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from node_income_explorer import nodes  # noqa: E402
+from node_revenue_explorer import nodes  # noqa: E402
 
 
 class NodeCompanyTests(unittest.TestCase):
@@ -27,7 +27,7 @@ class NodeCompanyTests(unittest.TestCase):
 
 
 class NodeDirectoryTests(unittest.TestCase):
-    @patch("node_income_explorer.nodes.all_nodes")
+    @patch("node_revenue_explorer.nodes.all_nodes")
     def test_sorted_by_node_id_with_company_parsed(self, mock_all_nodes):
         mock_all_nodes.return_value = [
             {"node_account_id": "0.0.4", "node_id": 1, "description": "Hosted by Swirlds | Iowa, USA"},
