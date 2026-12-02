@@ -1,16 +1,26 @@
 """Aggregate classified credits into a date-range report, or classify one transaction."""
+import math
 import re
+import threading
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date as date_cls
 from datetime import datetime, timedelta, timezone
 
 from . import cache as cache_mod
 from .classify import CATEGORY, PERIOD_STREAMS, STREAM_LABELS, classify
-from .mirror import api_get, date_to_epoch, paginate, ts_dt
+from .mirror import api_get, date_to_epoch, ts_dt, ts_key
 from .nodes import associated_ids, get_node
-from .progress import ProgressBar, estimate as estimate_fetch
+from .progress import ProgressBar
 from .rewards import split_reward
+
+# A UTC day is only cached once it ended this long ago: the mirror node can lag
+# consensus, so a day that only just ended may not be fully ingested yet.
+SETTLE_SECONDS = 15 * 60
+# A window whose first page implies more than this many remaining pages splits
+# the rest of its span into sub-windows (see _scan_windows).
+SPLIT_THRESHOLD_PAGES = 3
+MAX_SPLIT = 8
 
 
 def report_date(tx_ts, stream, basis, earned_window_h):
@@ -20,33 +30,165 @@ def report_date(tx_ts, stream, basis, earned_window_h):
     return dt.date()
 
 
-def _date_windows(start, end, window_days):
-    """Split [start, end) into window_days-sized (start, end) date-string chunks."""
-    cur = date_cls.fromisoformat(start)
-    stop = date_cls.fromisoformat(end)
-    windows = []
+def _days(start, end):
+    cur, stop = date_cls.fromisoformat(start), date_cls.fromisoformat(end)
     while cur < stop:
-        nxt = min(cur + timedelta(days=window_days), stop)
-        windows.append((cur.isoformat(), nxt.isoformat()))
-        cur = nxt
+        yield cur
+        cur += timedelta(days=1)
+
+
+def _payout_start(cutover_ts):
+    """First full UTC day of the daily-payout regime (regime B), or None."""
+    return ts_dt(cutover_ts).date() + timedelta(days=1) if cutover_ts else None
+
+
+def _window_hours(day_count, max_workers):
+    """Enough windows to keep every worker busy (and balanced at the tail),
+    without ever letting a window cross a UTC day boundary."""
+    for hours in (24, 12, 8, 6, 4, 3, 2, 1):
+        if day_count * (24 // hours) >= max_workers * 3:
+            return hours
+    return 1
+
+
+def _initial_windows(ranges, cutover_ts, max_workers):
+    """Day-aligned (lo_param, lo_sec, hi_sec) windows covering every range.
+
+    Pre-cutover (legacy per-transaction fee) days carry ~5,000-10,000 credits
+    each, so they start as 1-hour windows; heavy windows split further at run
+    time either way.
+    """
+    days = [d for s, e in ranges for d in _days(s, e)]
+    hours_post = _window_hours(len(days), max_workers)
+    payout_start = _payout_start(cutover_ts)
+    windows = []
+    for day in days:
+        hours = 1 if payout_start and day < payout_start else hours_post
+        base = date_to_epoch(day.isoformat())
+        for h in range(0, 24, hours):
+            lo = base + h * 3600
+            windows.append((f"gte:{lo}", lo, lo + hours * 3600))
     return windows
 
 
-def _fetch_window(node_account, start, end, cutover_ts, basis, split_rewards, earned_window_h, has_block_node,
-                   progress=None):
-    params = [
+def _credit_params(node_account, lo_param, hi_sec):
+    return [
         ("account.id", node_account),
         ("type", "credit"),
-        ("timestamp", f"gte:{date_to_epoch(start)}"),
-        ("timestamp", f"lt:{date_to_epoch(end)}"),
+        ("timestamp", lo_param),
+        ("timestamp", f"lt:{hi_sec}"),
         ("order", "asc"),
         ("limit", 100),
     ]
+
+
+def _scan_windows(node_account, windows, on_tx, max_workers=20, progress=None):
+    """Fetch every credit to node_account across `windows`, concurrently.
+
+    The mirror node's cursor (links.next) is sequential within a query, but
+    independent time windows aren't, so windows run in a thread pool. Page
+    latency doesn't depend on window width (measured live), so narrow windows
+    cost nothing extra. A window whose first page shows it's heavy - spike
+    days have hit 16,000+ credits for one node - splits its remaining span
+    into sub-windows that join the pool, so one busy day never becomes one
+    long sequential chain. Splits after the first sub-window sit on integer
+    seconds, so no nanosecond precision is lost at the seams; the first keeps
+    the exact gt:<last consensus_timestamp> cursor.
+
+    on_tx(tx) is called for every credit, from worker threads, under a lock.
+    Returns the number of credit transactions seen.
+    """
+    lock = threading.Lock()
+    seen = [0]
+    futures = []
+    pool = ThreadPoolExecutor(max_workers=max_workers)
+
+    def submit(window):
+        fut = pool.submit(work, window)
+        with lock:
+            futures.append(fut)
+
+    def work(window):
+        lo_param, lo_sec, hi_sec = window
+        pos = lo_sec
+        data = api_get("/api/v1/transactions", _credit_params(node_account, lo_param, hi_sec))
+        first_page = True
+        while True:
+            txs = data.get("transactions") or []
+            with lock:
+                for tx in txs:
+                    seen[0] += 1
+                    on_tx(tx)
+                if progress is not None:
+                    progress.credits += len(txs)
+            nxt = (data.get("links") or {}).get("next")
+            if txs:
+                last_ts = txs[-1]["consensus_timestamp"]
+                last_sec = ts_key(last_ts)[0]
+                if nxt and first_page:
+                    est_pages = (hi_sec - last_sec) / max(last_sec - lo_sec, 1)
+                    k = min(math.ceil(est_pages / SPLIT_THRESHOLD_PAGES), MAX_SPLIT)
+                    step = (hi_sec - last_sec) // max(k, 1)
+                    if k > 1 and step >= 1:
+                        for i in range(1, k):
+                            sub_lo = last_sec + i * step
+                            sub_hi = hi_sec if i == k - 1 else sub_lo + step
+                            submit((f"gte:{sub_lo}", sub_lo, sub_hi))
+                        hi_sec = last_sec + step
+                        nxt = ("/api/v1/transactions", _credit_params(node_account, f"gt:{last_ts}", hi_sec))
+                reached = min(last_sec, hi_sec)
+                if reached > pos:
+                    if progress is not None:
+                        progress.advance(reached - pos)
+                    pos = reached
+            first_page = False
+            if not nxt:
+                break
+            data = api_get(*nxt) if isinstance(nxt, tuple) else api_get(nxt)
+        if progress is not None and hi_sec > pos:
+            progress.advance(hi_sec - pos)
+
+    try:
+        for window in windows:
+            submit(window)
+        # Sub-windows can be added while we wait; keep going until none are new.
+        waited = 0
+        while True:
+            with lock:
+                batch = futures[waited:]
+            if not batch:
+                break
+            for fut in batch:
+                fut.result()
+            waited += len(batch)
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)  # Python 3.9+
+    return seen[0]
+
+
+def _live_fetch_ranges(node_account, ranges, cutover_ts, basis, split_rewards, earned_window_h, has_block_node,
+                        max_workers=20, progress=None):
+    """Fetch and classify credits to node_account live across disjoint [start, end)
+    date ranges. Returns ({(date, stream): [tinybars, count]}, credits_seen),
+    restricted to dates inside the requested ranges.
+
+    With --basis earned, a period payout that lands in the first
+    earned_window_h hours of a day belongs to the day before - including the
+    payout just after each range's end, which is therefore fetched too (and
+    the one just after each range's start, which belongs to the day before the
+    range, is dropped). Without this an N-day earned report had N-1 payouts.
+    """
+    windows = _initial_windows(ranges, cutover_ts, max_workers)
+    if basis == "earned" and earned_window_h > 0:
+        for _, g_end in ranges:
+            lo = date_to_epoch(g_end)
+            windows.append((f"gte:{lo}", lo, lo + earned_window_h * 3600))
+    if progress is not None:
+        progress.set_total(sum(hi - lo for _, lo, hi in windows))
+
     totals = defaultdict(lambda: [0, 0])
-    seen = 0
-    on_page = progress.advance if progress is not None else None
-    for tx in paginate("/api/v1/transactions", params, "transactions", on_page=on_page):
-        seen += 1
+
+    def on_tx(tx):
         for stream, amount in classify(tx, node_account, cutover_ts):
             parts = (
                 split_reward(tx, amount, has_block_node)
@@ -57,82 +199,67 @@ def _fetch_window(node_account, start, end, cutover_ts, basis, split_rewards, ea
                 day = report_date(tx["consensus_timestamp"], s, basis, earned_window_h)
                 totals[(day, s)][0] += a
                 totals[(day, s)][1] += 1
-    return totals, seen
+
+    seen = _scan_windows(node_account, windows, on_tx, max_workers=max_workers, progress=progress)
+    bounds = [(date_cls.fromisoformat(s), date_cls.fromisoformat(e)) for s, e in ranges]
+    kept = {key: val for key, val in totals.items() if any(s <= key[0] < e for s, e in bounds)}
+    return kept, seen
 
 
-def _live_fetch_ranges(node_account, ranges, cutover_ts, basis, split_rewards, earned_window_h, has_block_node,
-                        window_days=14, max_workers=20, progress=None):
-    """Fetch credits to node_account live from the mirror node across one or more
-    disjoint [start, end) date ranges.
-
-    A busy node account can rack up tens of thousands of query-payment credits
-    over a year (found via live testing: node 0.0.3 alone sees ~400-600/day),
-    each requiring a separate paginated mirror node call. The mirror node's
-    cursor-based pagination (links.next) is inherently sequential within a
-    query, but independent date windows have no such dependency, so every
-    window across every range is fetched concurrently in one pool to cut
-    real wall time (bounded by the public mirror node's own throughput/rate
-    limits, not by us).
-    """
-    all_windows = [w for g_start, g_end in ranges for w in _date_windows(g_start, g_end, window_days)]
-    if len(all_windows) == 1:
-        w_start, w_end = all_windows[0]
-        return _fetch_window(
-            node_account, w_start, w_end, cutover_ts, basis, split_rewards, earned_window_h, has_block_node, progress,
-        )
-
-    totals = defaultdict(lambda: [0, 0])
-    seen = 0
-    with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        futures = [
-            pool.submit(
-                _fetch_window, node_account, w_start, w_end, cutover_ts, basis, split_rewards,
-                earned_window_h, has_block_node, progress,
-            )
-            for w_start, w_end in all_windows
-        ]
-        for future in as_completed(futures):
-            window_totals, window_seen = future.result()
-            seen += window_seen
-            for key, (tb, cnt) in window_totals.items():
-                totals[key][0] += tb
-                totals[key][1] += cnt
-    return totals, seen
+def last_settled_day_end(now=None):
+    """Exclusive end date of the days that are complete and safe to cache."""
+    now = now or datetime.now(timezone.utc)
+    return (now - timedelta(seconds=SETTLE_SECONDS)).date()
 
 
 def income_by_day(node_account, start, end, cutover_ts, basis="paid", split_rewards=False, earned_window_h=1,
-                   window_days=14, max_workers=20, cache_path=None, show_progress=True):
-    """Return {(date, stream): [tinybars, transaction_count]} for credits to node_account in [start, end).
+                   max_workers=20, cache_path=None, show_progress=True, use_cache=True):
+    """Return ({(date, stream): [tinybars, transaction_count]}, credit_count) for
+    credits to node_account in [start, end).
 
-    Checks the local cache first; only the dates it doesn't already cover are
-    ever fetched from the mirror node, and whatever is fetched gets stored
-    back into the cache so the same request never pays twice. `seen` in the
-    return value is the number of classified (date, stream) credits across
-    the result, not a raw transaction count - a fully-cached request makes no
-    live calls at all, so there's no raw transaction count to report.
+    The local cache only ever holds the canonical view - paid basis, rewards
+    unsplit, the known cutover (callers pass use_cache=False for an override).
+    Earlier versions cached whatever the last run's flags produced and served
+    it back to runs with different flags; now non-canonical runs always fetch
+    live (fast enough since the windowed/parallel rewrite). Only days that
+    have settled are ever recorded as covered, so a partial "today" or a
+    future date can't be frozen into the cache.
     """
     cache_path = cache_path if cache_path is not None else cache_mod.DEFAULT_CACHE_PATH
+    # Decided BEFORE fetching: a run that starts before midnight and finishes
+    # after it must not cache a day whose last minutes it read too early.
+    settled_end = last_settled_day_end()
+    # Nothing exists after today; don't spend requests on future days.
+    tomorrow = (datetime.now(timezone.utc).date() + timedelta(days=1)).isoformat()
+    end = min(end, tomorrow)
+    if start >= end:
+        return {}, 0
     node = get_node(node_account) if split_rewards else None
     has_block_node = bool(node and associated_ids(node))
+    use_cache = use_cache and basis == "paid" and not split_rewards
 
-    gaps = cache_mod.missing_ranges(node_account, start, end, cache_path=cache_path)
-
+    gaps = cache_mod.missing_ranges(node_account, start, end, cache_path=cache_path) if use_cache else [(start, end)]
+    unsettled = {}
     if gaps:
-        progress = None
-        if show_progress:
-            total_pages, est_seconds = estimate_fetch(node_account, gaps)
-            progress = ProgressBar(total_pages, est_seconds)
+        progress = ProgressBar(enabled=show_progress)
         fetched, _ = _live_fetch_ranges(
             node_account, gaps, cutover_ts, basis, split_rewards, earned_window_h, has_block_node,
-            window_days=window_days, max_workers=max_workers, progress=progress,
+            max_workers=max_workers, progress=progress,
         )
+        progress.finish()
+        if not use_cache:
+            return fetched, sum(cnt for _, cnt in fetched.values())
 
         for g_start, g_end in gaps:
             g_s, g_e = date_cls.fromisoformat(g_start), date_cls.fromisoformat(g_end)
-            subset = {key: val for key, val in fetched.items() if g_s <= key[0] < g_e}
-            cache_mod.store(node_account, g_start, g_end, subset, cache_path=cache_path)
+            store_end = min(g_e, settled_end)
+            if store_end > g_s:
+                subset = {key: val for key, val in fetched.items() if g_s <= key[0] < store_end}
+                cache_mod.store(node_account, g_start, store_end.isoformat(), subset, cache_path=cache_path)
+            unsettled.update({key: val for key, val in fetched.items() if max(g_s, store_end) <= key[0] < g_e})
 
     final = cache_mod.load(node_account, start, end, cache_path=cache_path)
+    final.update(unsettled)
     seen = sum(cnt for _, cnt in final.values())
     return final, seen
 

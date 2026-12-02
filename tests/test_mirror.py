@@ -39,6 +39,35 @@ class ApiGetRetryTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     mirror.api_get("/api/v1/network/nodes", retries=2)
 
+    @patch("node_revenue_explorer.mirror.time.sleep")
+    @patch("node_revenue_explorer.mirror.session")
+    def test_persistent_server_errors_raise_runtime_error_not_http_error(self, mock_session, _sleep):
+        resp = MagicMock(status_code=503)
+        mock_session.get.return_value = resp
+        with self.assertRaises(RuntimeError):
+            mirror.api_get("/api/v1/transactions", retries=3)
+        self.assertEqual(mock_session.get.call_count, 3)
+
+
+class ExchangeRateTests(unittest.TestCase):
+    RAW = {
+        "current_rate": {"cent_equivalent": 152663, "hbar_equivalent": 30000, "expiration_time": 1000},
+        "next_rate": {"cent_equivalent": 152031, "hbar_equivalent": 30000, "expiration_time": 2000},
+    }
+
+    def test_uses_current_rate_until_it_expires(self):
+        self.assertAlmostEqual(mirror.usd_per_hbar(self.RAW, 999), 0.0508877, places=6)
+
+    def test_switches_to_next_rate_at_expiration(self):
+        self.assertAlmostEqual(mirror.usd_per_hbar(self.RAW, 1000), 0.0506770, places=6)
+
+    def test_missing_rate_returns_none(self):
+        self.assertIsNone(mirror.usd_per_hbar({}, 0))
+
+    @patch("node_revenue_explorer.mirror.api_get", side_effect=RuntimeError("down"))
+    def test_exchange_rate_never_raises(self, _api_get):
+        self.assertIsNone(mirror.exchange_rate())
+
 
 if __name__ == "__main__":
     unittest.main()

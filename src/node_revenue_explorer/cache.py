@@ -14,7 +14,13 @@ from contextlib import closing
 from datetime import date as date_cls
 from pathlib import Path
 
-DEFAULT_CACHE_PATH = Path(".cache") / "node_income.sqlite"
+# Anchored to the project root (not the current directory) so running run.py
+# from anywhere uses the same cache. "v2": earlier versions could store rows
+# computed with --basis earned / --split-rewards / a custom cutover, or a
+# still-in-progress day, as if they were the canonical view - a fresh file
+# means no such row is ever served back.
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_CACHE_PATH = PROJECT_ROOT / ".cache" / "node_income_v2.sqlite"
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS records (
@@ -84,6 +90,16 @@ def missing_ranges(node_account, start, end, cache_path=DEFAULT_CACHE_PATH):
     if cursor < want_end:
         gaps.append((cursor, want_end))
     return [(s.isoformat(), e.isoformat()) for s, e in gaps if s < e]
+
+
+def all_covered_ranges(cache_path=DEFAULT_CACHE_PATH):
+    """Return {node: merged [start, end) date ranges} for every cached node."""
+    with closing(_connect(cache_path)) as conn:
+        rows = conn.execute("SELECT node, start, end FROM coverage").fetchall()
+    by_node = {}
+    for node, s, e in rows:
+        by_node.setdefault(node, []).append((date_cls.fromisoformat(s), date_cls.fromisoformat(e)))
+    return {node: _merge_ranges(ranges) for node, ranges in by_node.items()}
 
 
 def load_all(cache_path=DEFAULT_CACHE_PATH):

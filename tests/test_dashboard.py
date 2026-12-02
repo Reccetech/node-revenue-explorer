@@ -65,6 +65,38 @@ class RenderDashboardTests(unittest.TestCase):
         self.assertIn("Hedera Node Revenue Explorer", html_text)
         self.assertIn('id="theme-toggle"', html_text)
 
+    def test_embeds_coverage_rate_and_defaults(self):
+        coverage = {NODE: [["2026-11-01", "2026-11-08"]]}
+        rate = {"current_rate": {"cent_equivalent": 150000, "hbar_equivalent": 30000, "expiration_time": 1}}
+        html_text = dashboard.render_dashboard(
+            [], "1000000000.0", "https://mainnet.mirrornode.hedera.com", [],
+            coverage=coverage, exchange_rate=rate, defaults={"node": NODE},
+        )
+        start = html_text.index('<script type="application/json" id="embedded-data">') + len(
+            '<script type="application/json" id="embedded-data">'
+        )
+        payload = json.loads(html_text[start:html_text.index("</script>", start)])
+        self.assertEqual(payload["coverage"], coverage)
+        self.assertEqual(payload["exchangeRate"], rate)
+        self.assertEqual(payload["defaults"], {"node": NODE})
+
+    def test_gathers_coverage_per_node(self):
+        with TemporaryDirectory() as d:
+            cache_path = Path(d) / "c.sqlite"
+            cache.store(NODE, "2026-11-01", "2026-11-03", {}, cache_path=cache_path)
+            cache.store(NODE, "2026-11-03", "2026-11-05", {}, cache_path=cache_path)
+            self.assertEqual(dashboard.gather_coverage(cache_path), {NODE: [["2026-11-01", "2026-11-05"]]})
+
+    def test_operator_text_cannot_break_out_of_the_embedded_json(self):
+        directory = [{"account": NODE, "node_id": 0, "company": "Evil <!--<script> </script><b>Corp"}]
+        html_text = dashboard.render_dashboard([], "1000000000.0", "https://mainnet.mirrornode.hedera.com", directory)
+        start = html_text.index('<script type="application/json" id="embedded-data">') + len(
+            '<script type="application/json" id="embedded-data">'
+        )
+        raw = html_text[start:html_text.index("</script>", start)]
+        self.assertNotIn("<", raw)
+        self.assertEqual(json.loads(raw)["nodeDirectory"], directory)
+
     def test_handles_empty_rows_without_crashing(self):
         html_text = dashboard.render_dashboard([], "1000000000.0", "https://mainnet.mirrornode.hedera.com", [])
         self.assertIn("Node Revenue Explorer", html_text)

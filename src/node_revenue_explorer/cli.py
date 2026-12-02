@@ -13,17 +13,20 @@ import argparse
 import re
 import sys
 import webbrowser
+from datetime import date as date_cls
+from datetime import timedelta
 from pathlib import Path
 
 from . import boundaries, mirror, webapp
-from .classify import CATEGORY
+from .cache import PROJECT_ROOT
+from .classify import CATEGORY, TINYBARS_PER_HBAR
 from .csv_report import write_csv
-from .dashboard import gather_embedded_rows, render_dashboard
+from .dashboard import gather_coverage, gather_embedded_rows, render_dashboard
 from .html_report import render_date_range_report, render_transaction_report
 from .income import default_date_range, income_by_day, lookup_transaction, summarize_by_category
 from .nodes import check_eligibility, node_directory
 
-REPORTS_DIR = Path("reports")
+REPORTS_DIR = PROJECT_ROOT / "reports"  # anchored, so running from another directory still works
 
 
 def _safe_filename(text):
@@ -34,7 +37,7 @@ def _write_and_open(html_text, filename, no_open):
     REPORTS_DIR.mkdir(exist_ok=True)
     path = REPORTS_DIR / filename
     path.write_text(html_text, encoding="utf-8")
-    mirror.log(f"Wrote {path}")
+    mirror.log(f"Wrote {path.resolve().as_uri()}")
     if not no_open:
         webbrowser.open(path.resolve().as_uri())
     return path
@@ -61,8 +64,12 @@ def run_date_range(args):
         args.node_account, start, end, cutover,
         basis=args.basis, split_rewards=args.split_rewards, earned_window_h=args.earned_window_hours,
         max_workers=args.max_workers, show_progress=not args.no_progress,
+        # The cache only holds the canonical view; a custom cutover always fetches live.
+        use_cache=cutover == boundaries.KNOWN_REGIME_B_CUTOVER,
     )
     category_totals = summarize_by_category(totals)
+    usd_rate = mirror.exchange_rate()
+    _print_summary(args.node_account, start, end, category_totals, usd_rate)
 
     warnings = []
     if any(stream == "fees_and_rewards_combined" for (_, stream) in totals):
@@ -74,7 +81,7 @@ def run_date_range(args):
 
     html_text = render_date_range_report(
         args.node_account, start, end, args.basis, mirror.MIRROR,
-        totals, category_totals, scanned, cutover, warnings,
+        totals, category_totals, scanned, cutover, warnings, usd_rate=usd_rate,
     )
     filename = f"{_safe_filename(args.node_account)}_{start}_{end}.html"
     _write_and_open(html_text, filename, args.no_open)
@@ -84,11 +91,41 @@ def run_date_range(args):
         mirror.log(f"Wrote {args.csv}")
 
 
+def _print_summary(node_account, start, end, category_totals, usd_rate):
+    def fmt(tb):
+        hbar = f"{tb / TINYBARS_PER_HBAR:,.2f} HBAR"
+        return f"{hbar} (~${tb / TINYBARS_PER_HBAR * usd_rate['usd_per_hbar']:,.2f})" if usd_rate else hbar
+
+    fee = category_totals.get("fee_revenue", 0)
+    reward = category_totals.get("network_reward", 0)
+    print(f"{node_account} {start} to {end} (end exclusive): node income {fmt(fee + reward)}")
+    print(f"  fee revenue {fmt(fee)}; network reward {fmt(reward)}; "
+          f"staking reward {fmt(category_totals.get('staking_reward', 0))}")
+    if usd_rate:
+        print(f"  USD at Hedera's on-chain exchange rate, ${usd_rate['usd_per_hbar']:.5f}/HBAR as of {usd_rate['as_of']}")
+
+
 def run_dashboard(args):
-    rows = gather_embedded_rows()
     directory = node_directory()  # fetched live each run, per PRD - never a stale cached list
     cutover = _resolve_cutover(args)
-    html_text = render_dashboard(rows, cutover, mirror.MIRROR, directory)
+    if cutover == boundaries.KNOWN_REGIME_B_CUTOVER:
+        rows, coverage = gather_embedded_rows(), gather_coverage()
+    else:
+        # Cached rows were classified with the known cutover; with an override
+        # the dashboard must fetch everything live instead.
+        rows, coverage = [], {}
+    rate = mirror.exchange_rate()
+    defaults = {}
+    if args.node_account:
+        defaults["node"] = args.node_account
+    if args.start and args.end:
+        # The CLI's --end is exclusive; the dashboard's "Through" field is inclusive.
+        defaults["start"] = args.start
+        defaults["through"] = (date_cls.fromisoformat(args.end) - timedelta(days=1)).isoformat()
+    html_text = render_dashboard(
+        rows, cutover, mirror.MIRROR, directory,
+        coverage=coverage, exchange_rate=rate["raw"] if rate else None, defaults=defaults,
+    )
     _write_and_open(html_text, "dashboard.html", args.no_open)
 
 

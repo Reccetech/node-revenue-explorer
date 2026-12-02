@@ -88,12 +88,35 @@ python run.py --dashboard
 ```
 
 Writes `reports/dashboard.html` and opens it — a single self-contained page
-with real input forms (node account, date range, transaction ID). No server,
-no process to keep running: the page embeds whatever data is already known
-(your local cache) for instant results, and for anything new it fetches and
-classifies live, directly from your browser, straight from the public mirror
-node. Safe for an AI agent to run on your behalf, same as any other report —
-it's just a file.
+with real input forms (node account, date presets, date range, transaction
+ID). No server, no process to keep running: the page embeds whatever data is
+already known (your local cache) for instant results, and for anything new it
+fetches and classifies live, directly from your browser, straight from the
+public mirror node. Safe for an AI agent to run on your behalf, same as any
+other report — it's just a file.
+
+How a live report fills in:
+
+1. **Within seconds:** each day's fee payout, network reward and staking
+   reward. These are one network-wide transaction per day, so a year of them
+   is a handful of requests.
+2. **Then, in parallel:** every individual credit to the node, mostly direct
+   query payments. Busy nodes get thousands a day (one bot sends some nodes
+   ~14,000 tiny payments a day), so this part can take minutes. A progress bar
+   shows the estimated time left, days switch from "payouts only so far" to
+   complete as they finish, and **Stop scanning** keeps everything loaded so
+   far. Totals are only final once the scan completes, and the payouts found
+   both ways are cross-checked automatically.
+
+Totals also show an approximate USD value at Hedera's on-chain HBAR/USD
+exchange rate (fetched from the same mirror node). This is an informational
+conversion at the current rate, not the value on the day each payment was
+received.
+
+`python run.py --dashboard --node-account 0.0.3` opens the dashboard and
+runs that node straight away (add `--start`/`--end` to choose the range). The
+page also remembers your last selection, and its URL (`#node=...`) can be
+bookmarked.
 
 There is also `--serve`, an older alternative that starts an actual local
 web server (`127.0.0.1:8765`) instead of a static file. **Only run `--serve`
@@ -133,18 +156,20 @@ python run.py --node-account 0.0.3 --check-eligibility
 
 ## Speed: cache and live fetch
 
-A date-range or trailing-year request checks your local cache in `.cache/`
-first (anything you've fetched before, on this machine), and only
-live-fetches whatever it doesn't already have — showing a progress bar with
-an estimated time if it has to. Repeating or widening a request you've
-already made is fast; the first-ever request for new ground is the only slow
-one, and that's sped up by fetching concurrently (see below).
+A date-range request checks your local cache in `.cache/` first (anything
+you've fetched before, on this machine, from any directory), and only
+live-fetches whatever it doesn't already have. Only finished UTC days are
+cached, so a partial "today" is never frozen. Only the default view (paid
+basis, rewards not split) is cached; `--basis earned`, `--split-rewards` and
+`--cutover-timestamp` always fetch live, so they can't corrupt later runs.
 
-Whatever still needs a live fetch runs with 20 concurrent connections by
-default (`--max-workers`), sized to match the mirror node's own connection
-pool so raising it actually helps - live-benchmarked at up to 75 concurrent
-connections with zero rate-limit errors. See
-[`docs/node-payment-model.md`](docs/node-payment-model.md) for details.
+Live fetches split the range into day-aligned windows and run them
+concurrently (`--max-workers`, default 20). A window that turns out to be
+heavy splits itself further, so one busy day doesn't become one long
+sequential chain. Measured against live mainnet: a 3-day fetch for 0.0.3 went
+from ~15s to under 2s. A node with heavy bot traffic is still bounded by the
+mirror node's throughput (Dentons, 0.0.18, has about 2 million credits over
+two months).
 
 ## Output
 

@@ -20,7 +20,9 @@ DISCLAIMER = (
     "This report classifies HBAR credits by which account paid them, per the "
     "council node payment bulletin's rules. It is a classification aid, not "
     "accounting or tax advice — how each category should be treated in your "
-    "financial statements is a matter for your own accountants."
+    "financial statements is a matter for your own accountants. USD figures "
+    "are informational conversions at Hedera's on-chain HBAR/USD exchange rate, "
+    "not a price quote, valuation, or tax basis."
 )
 
 # Fixed display order + sentence-case labels for the 5 categories classify.py
@@ -137,7 +139,11 @@ th, td { border-bottom: 1px solid var(--gridline); padding: 0.5rem 0.7rem; text-
 tr:last-child td { border-bottom: none; }
 th { background: var(--surface-page); color: var(--text-secondary); font-weight: 600; font-size: 0.75rem;
   text-transform: uppercase; letter-spacing: 0.03em; }
-td.num { text-align: left; font-variant-numeric: tabular-nums; color: var(--text-primary); }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+td.num { color: var(--text-primary); }
+.hero .hero-usd { font-size: 1.15rem; font-weight: 500; margin-top: 0.1rem; }
+.rate-note { font-size: 0.8rem; color: var(--text-secondary); margin-top: 0.25rem; max-width: 52rem; }
+.stat-tile .stat-usd { font-size: 0.85rem; color: var(--text-secondary); margin-top: 0.15rem; }
 
 .badge {
   display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.2rem 0.65rem; border-radius: 999px;
@@ -330,21 +336,38 @@ def _what_this_means_html(results):
     return f'<h2>What this means</h2>\n<ul>{"".join(lines)}</ul>'
 
 
-def _hero_html(category_totals):
+def _usd(tinybars, usd_rate):
+    value = tinybars / TINYBARS_PER_HBAR * usd_rate["usd_per_hbar"]
+    if value and abs(value) < 0.01:
+        return "&lt;$0.01"
+    return f"${value:,.2f}"
+
+
+def _hero_html(category_totals, usd_rate=None):
     total = category_totals.get("fee_revenue", 0) + category_totals.get("network_reward", 0)
+    usd_html = ""
+    if usd_rate:
+        usd_html = (
+            f'<div class="hero-usd">&asymp; {_usd(total, usd_rate)} USD</div>'
+            f'<div class="rate-note">At Hedera&rsquo;s on-chain HBAR/USD exchange rate when this report was generated '
+            f'(${usd_rate["usd_per_hbar"]:.5f} per HBAR, {_e(usd_rate["as_of"])}). An informational conversion at '
+            f'that rate, not the value on the day received.</div>'
+        )
     return (
         '<div class="hero"><div class="hero-label">Total node income (fee revenue + network reward)</div>'
-        f'<div class="hero-value">{_hbar(total)} HBAR</div></div>'
+        f'<div class="hero-value">{_hbar(total)} HBAR</div>{usd_html}</div>'
     )
 
 
-def _stat_tiles_html(category_totals):
+def _stat_tiles_html(category_totals, usd_rate=None):
     tiles = []
     for cat in CATEGORY_ORDER:
         if cat not in category_totals:
             continue
+        usd_html = f'<div class="stat-usd">&asymp; {_usd(category_totals[cat], usd_rate)}</div>' if usd_rate else ""
         tiles.append(
-            f'<div class="stat-tile">{_badge(cat)}<div class="stat-value">{_hbar(category_totals[cat])} HBAR</div></div>'
+            f'<div class="stat-tile">{_badge(cat)}<div class="stat-value">{_hbar(category_totals[cat])} HBAR</div>'
+            f'{usd_html}</div>'
         )
     if not tiles:
         return ""
@@ -384,7 +407,7 @@ def _warnings_html(warnings):
 
 
 def render_date_range_report(node_account, start, end, basis, mirror_url, totals, category_totals,
-                              transactions_scanned, cutover, warnings, form_defaults=None):
+                              transactions_scanned, cutover, warnings, form_defaults=None, usd_rate=None):
     form_html = _forms_html(node=node_account, start=start, end=end, basis=basis) if form_defaults is not None else ""
     generated_at = datetime.now(timezone.utc).isoformat()
     meta = (
@@ -403,8 +426,8 @@ def render_date_range_report(node_account, start, end, basis, mirror_url, totals
 
     summary = f"""
 <h2>Summary by category</h2>
-{_hero_html(category_totals)}
-{_stat_tiles_html(category_totals)}
+{_hero_html(category_totals, usd_rate)}
+{_stat_tiles_html(category_totals, usd_rate)}
 """
 
     detail_rows = "".join(
@@ -418,7 +441,7 @@ def render_date_range_report(node_account, start, end, basis, mirror_url, totals
     detail = f"""
 <h2>Daily detail</h2>
 <table>
-<tr><th>Date (UTC)</th><th>Stream</th><th>Category</th><th>Total</th><th>Transactions</th></tr>
+<tr><th>Date (UTC)</th><th>Stream</th><th>Category</th><th class="num">Total</th><th class="num">Transactions</th></tr>
 {detail_rows}
 </table>
 """
@@ -461,7 +484,7 @@ def render_transaction_report(transaction_id, mirror_url, tx, results, related, 
     detail = f"""
 <h2>Node revenue in this transaction</h2>
 <table>
-<tr><th>Node account</th><th>Stream</th><th>Category</th><th>Amount</th></tr>
+<tr><th>Node account</th><th>Stream</th><th>Category</th><th class="num">Amount</th></tr>
 {''.join(rows)}
 </table>
 {_what_this_means_html(results)}
