@@ -61,52 +61,120 @@ class SummarizeByCategoryTests(unittest.TestCase):
         self.assertEqual(result["staking_reward"], 10)
 
 
-class IncomeByDayWindowingTests(unittest.TestCase):
-    @patch("node_revenue_explorer.income.get_node")
-    @patch("node_revenue_explorer.income.paginate")
-    def test_concurrent_windows_aggregate_to_the_same_totals_as_one_window(self, mock_paginate, mock_get_node):
-        mock_get_node.return_value = None
+class FakeMirror:
+    """Serves /api/v1/transactions for one node from an in-memory list, honouring
+    the same timestamp filters and links.next cursor shape as the real mirror
+    node, with a tiny page size so pagination and window splitting get exercised."""
 
-        def fake_paginate(path, params, key, on_page=None):
-            # One fake credit per calendar day within this window's [gte, lt) range,
-            # regardless of how the full range was chunked - mirrors how the real
-            # mirror node would return every matching transaction for the window.
-            gte = int(next(v for k, v in params if k == "timestamp" and v.startswith("gte:")).split(":", 1)[1])
-            lt = int(next(v for k, v in params if k == "timestamp" and v.startswith("lt:")).split(":", 1)[1])
-            day = income.datetime.fromtimestamp(gte, tz=income.timezone.utc).date()
-            txs = []
-            while income.date_to_epoch(day.isoformat()) < lt:
-                txs.append({
-                    "consensus_timestamp": f"{income.date_to_epoch(day.isoformat())}.0",
-                    "name": "CRYPTOTRANSFER",
-                    "node": None,
-                    "transfers": [{"account": FEE_COLLECTION, "amount": -1000}, {"account": NODE, "amount": 1000}],
-                    "staking_reward_transfers": [],
-                })
-                day += income.timedelta(days=1)
-            if on_page is not None:
-                on_page(1)
-            return txs
+    def __init__(self, txs, page_size=5):
+        self.txs = sorted(txs, key=lambda t: income.ts_key(t["consensus_timestamp"]))
+        self.page_size = page_size
+        self.calls = 0
 
-        mock_paginate.side_effect = fake_paginate
+    def __call__(self, path_or_url, params=None, retries=6):
+        from urllib.parse import parse_qsl, urlsplit
+        self.calls += 1
+        if params is None:
+            params = parse_qsl(urlsplit(path_or_url).query)
+        lo = hi = None
+        for k, v in params:
+            if k != "timestamp":
+                continue
+            op, _, val = v.partition(":")
+            if op in ("gte", "gt"):
+                lo = (op, income.ts_key(val))
+            elif op == "lt":
+                hi = income.ts_key(val)
+        out = []
+        for tx in self.txs:
+            key = income.ts_key(tx["consensus_timestamp"])
+            if lo and (key < lo[1] or (lo[0] == "gt" and key == lo[1])):
+                continue
+            if hi and key >= hi:
+                continue
+            out.append(tx)
+        page, rest = out[: self.page_size], out[self.page_size:]
+        nxt = None
+        if rest:
+            last = page[-1]["consensus_timestamp"]
+            nxt = f"/api/v1/transactions?account.id={NODE}&type=credit&timestamp=lt:{hi[0]}.{hi[1]:09d}&timestamp=gt:{last}"
+        return {"transactions": page, "links": {"next": nxt}}
 
-        # Each call gets its own empty cache dir so both are forced through a genuine
-        # live fetch (not short-circuited by the other call's cached result), and
-        # show_progress=False so the pre-flight sampler never makes a real network call.
-        with TemporaryDirectory() as cache_dir_a, TemporaryDirectory() as cache_dir_b:
-            # One window covering 10 days vs. 10 separate 1-day windows should total the same.
-            single, single_seen = income.income_by_day(
-                NODE, "2026-01-01", "2026-01-11", "1000000000.0", window_days=100,
-                cache_path=Path(cache_dir_a) / "c.sqlite", show_progress=False,
+
+def _credit(ts, amount=1000, payer=FEE_COLLECTION):
+    return {
+        "consensus_timestamp": ts,
+        "name": "CRYPTOTRANSFER",
+        "node": None,
+        "transfers": [{"account": payer, "amount": -amount}, {"account": NODE, "amount": amount}],
+        "staking_reward_transfers": [],
+    }
+
+
+class LiveFetchTests(unittest.TestCase):
+    def test_windowed_scan_matches_a_single_cursor_exactly(self):
+        # A dense burst inside one hour forces the first window to split; every
+        # credit must still be counted exactly once.
+        base = income.date_to_epoch("2026-03-01")
+        txs = [_credit(f"{base + i * 7}.{i:09d}", amount=i + 1) for i in range(300)]
+        txs += [_credit(f"{base + 86400 + 3600 * h}.5", amount=7) for h in range(24)]
+        fake = FakeMirror(txs, page_size=5)
+        with patch.object(income, "api_get", fake):
+            totals, seen = income._live_fetch_ranges(
+                NODE, [("2026-03-01", "2026-03-03")], "1000000000.0", "paid", False, 1, False, max_workers=8,
             )
-            chunked, chunked_seen = income.income_by_day(
-                NODE, "2026-01-01", "2026-01-11", "1000000000.0", window_days=1,
-                cache_path=Path(cache_dir_b) / "c.sqlite", show_progress=False,
-            )
+        self.assertEqual(seen, 324)
+        self.assertEqual(totals[(date(2026, 3, 1), "node_fee_daily")], [sum(range(1, 301)), 300])
+        self.assertEqual(totals[(date(2026, 3, 2), "node_fee_daily")], [7 * 24, 24])
 
-        self.assertEqual(single_seen, chunked_seen)
-        self.assertEqual(dict(single), dict(chunked))
-        self.assertEqual(single_seen, 10)
+    def test_earned_basis_includes_the_payout_just_after_the_range_and_drops_the_one_at_its_start(self):
+        start, end = income.date_to_epoch("2026-03-01"), income.date_to_epoch("2026-03-03")
+        txs = [
+            _credit(f"{start}.400000000", amount=100),          # pays for Feb 28 -> outside the range
+            _credit(f"{start + 86400}.400000000", amount=200),  # pays for Mar 1
+            _credit(f"{end}.400000000", amount=300),            # pays for Mar 2 (lands Mar 3 00:00)
+            _credit(f"{end + 7200}.0", amount=999),             # Mar 3 02:00 -> outside the range
+        ]
+        with patch.object(income, "api_get", FakeMirror(txs)):
+            totals, _ = income._live_fetch_ranges(
+                NODE, [("2026-03-01", "2026-03-03")], "1000000000.0", "earned", False, 1, False, max_workers=4,
+            )
+        self.assertEqual(dict(totals), {
+            (date(2026, 3, 1), "node_fee_daily"): [200, 1],
+            (date(2026, 3, 2), "node_fee_daily"): [300, 1],
+        })
+
+
+class IncomeByDayCachePolicyTests(unittest.TestCase):
+    @patch("node_revenue_explorer.income._live_fetch_ranges")
+    def test_non_canonical_runs_never_read_or_write_the_cache(self, mock_live_fetch):
+        mock_live_fetch.return_value = ({(date(2026, 1, 1), "node_fee_daily"): [5, 1]}, 1)
+        with TemporaryDirectory() as d:
+            cache_path = Path(d) / "c.sqlite"
+            for kwargs in ({"basis": "earned"}, {"split_rewards": True}, {"use_cache": False}):
+                with patch("node_revenue_explorer.income.get_node", return_value=None):
+                    income.income_by_day(NODE, "2026-01-01", "2026-01-02", "1000000000.0",
+                                         cache_path=cache_path, show_progress=False, **kwargs)
+            self.assertEqual(income.cache_mod.covered_ranges(NODE, cache_path), [])
+
+    @patch("node_revenue_explorer.income._live_fetch_ranges")
+    def test_unsettled_days_are_returned_but_never_recorded_as_covered(self, mock_live_fetch):
+        today = income.datetime.now(income.timezone.utc).date()
+        yesterday = today - income.timedelta(days=2)
+        future = today + income.timedelta(days=5)
+        mock_live_fetch.return_value = ({
+            (yesterday, "node_fee_daily"): [10, 1],
+            (today, "query_payment_direct"): [3, 1],
+        }, 2)
+        with TemporaryDirectory() as d:
+            cache_path = Path(d) / "c.sqlite"
+            totals, _ = income.income_by_day(NODE, yesterday.isoformat(), future.isoformat(), "1000000000.0",
+                                             cache_path=cache_path, show_progress=False)
+            covered = income.cache_mod.covered_ranges(NODE, cache_path)
+        self.assertIn((today, "query_payment_direct"), totals)
+        self.assertIn((yesterday, "node_fee_daily"), totals)
+        self.assertTrue(covered)
+        self.assertLessEqual(covered[-1][1], today)
 
 
 class IncomeByDaySourcingTests(unittest.TestCase):

@@ -204,8 +204,8 @@ same amount that day — the code warns rather than guessing in that case.
   lookup (`lookup_transaction`).
 - `cache.py` — SQLite-backed local cache of live-fetched data, with
   interval-merge gap-diffing (`missing_ranges`) so nothing is fetched twice.
-- `progress.py` — pre-flight day-sampling to estimate a live fetch's size,
-  and the terminal progress bar driven by it.
+- `progress.py` — terminal progress bar, measured in seconds of the requested
+  range scanned (no pre-flight sampling).
 - `html_report.py` — renders the self-contained HTML report; also renders
   the input-form variants used by `webapp.py`.
 - `csv_report.py` — additive CSV export of the same daily totals.
@@ -213,36 +213,67 @@ same amount that day — the code warns rather than guessing in that case.
   human-run only - see CLAUDE.md): `/report` and `/transaction` routes reuse
   the same `income.py` pipeline.
 - `dashboard.py` — the recommended interactive mode (`--dashboard`): one
-  static `dashboard.html` with embedded known data and an inline JS app
-  (`DASHBOARD_JS`, a hand-ported copy of `classify.py`'s logic) that filters
-  embedded data instantly or fetches+classifies live directly from the
-  browser - no server, safe for an AI agent to run on the user's behalf.
+  static `dashboard.html` with embedded cached rows, the cache's coverage
+  ranges, and an inline JS app (`DASHBOARD_JS`, containing a hand-ported copy
+  of `classify.py`'s logic). The app reuses embedded data only for covered
+  days. For anything else it fetches payer-side payouts first, then runs the
+  parallel node-side scan, directly from the browser. No server, so it's safe
+  for an AI agent to run on the user's behalf.
 - `cli.py` — argument parsing and wiring; the actual entry point is
   `run.py` at the repo root.
 
 ## Data architecture: cache, live fetch
 
-A busy node account can see 400-600 `query_payment_direct` credits/day
-(confirmed live), so a full trailing year across the whole network (31
-nodes, live-checked) is a multi-thousand-page fetch if done fully live every
-time. `income_by_day` checks, in order:
+Busy node accounts see thousands of `query_payment_direct` credits per day.
+Live-measured in December 2026: 0.0.3 gets ~650/day. Dentons (0.0.18) gets
+~14,000/day, nearly all 18-tinybar payments from one bot account
+(0.0.10231006). Spike days of 16,000+ credits have been seen on other nodes.
+Pre-cutover (legacy fee) days are denser still, at ~5,000-10,000 credits per
+node per day. `income_by_day` checks, in order:
 
-1. **Local cache** (`.cache/node_income.sqlite`, gitignored) — anything
-   live-fetched on this machine before, plus exactly which date ranges per
-   node have been checked (`cache.missing_ranges` merges and diffs these
-   against the request).
-2. **Live fetch** for whatever's still missing — split into windows and
-   fetched concurrently (`_live_fetch_ranges`, `--max-workers`, default 20,
-   with `mirror.configure_pool` sizing the connection pool to match), with a
-   pre-flight sample (`progress.sample_pages_per_day`) driving a progress
-   bar's ETA, then written back into the cache so the same request never
-   costs twice.
+1. **Local cache** (`.cache/node_income_v2.sqlite` under the project root,
+   gitignored). It holds only the canonical view (paid basis, unsplit, known
+   cutover) and only days that ended more than 15 minutes ago.
+   `cache.missing_ranges` merges and diffs the recorded coverage against the
+   request. (v1 cached whatever the last run's flags produced and could
+   record a partial or future day as covered. It is deliberately abandoned,
+   not migrated.)
+2. **Live fetch** for whatever's still missing (`income._scan_windows`):
+   day-aligned windows (1 hour for pre-cutover days) in a thread pool. After
+   a window's first page, if the time span those 100 credits covered implies
+   more than ~3 more pages, the rest of its span is split into up to 8
+   sub-windows that join the pool. The first keeps the exact
+   `gt:<last consensus_timestamp>` cursor; the others start on integer
+   seconds, so no nanosecond precision is lost at the seams. Page latency
+   does not depend on window width (measured), so narrow windows cost nothing
+   extra. There is no pre-flight sampling pass any more: it cost ~40% of a
+   short run.
 
-There is deliberately no pre-built/bundled snapshot - that was tried and
-removed once concurrency tuning made a fresh fetch fast enough on its own
-(see PRD milestone M10 for why). The local cache above is the only
-data-reuse layer.
+Payer-side payouts (dashboard only). After the cutover, account 0.0.801 sees
+about 3 transactions a day:
+- the daily fee payout, memo "Synthetic node fees payment", which debits
+  0.0.802 and credits 0.0.801 its share;
+- the daily reward payout, memo "Synthetic node rewards", which debits
+  0.0.801;
+- a 1-tinybar ping.
 
-Live-measured: a cold fetch can be slow (minutes, and highly dependent on
-the public mirror node's current rate-limit mood), but a repeat or
-overlapping request is seconds, since it entirely skips the network.
+Each payout credits every eligible node at once. So an **unfiltered**
+`account.id=0.0.801` scan gives every node's payouts for a year in a handful
+of pages. Do **not** use `type=debit` on 0.0.801/0.0.802, or scan 0.0.802 at
+all: the mirror node handles those pathologically slowly (a year of 0.0.802
+debits took 122s; 0.0.801 debits returned a 502). Staking rewards come from
+`/api/v1/accounts/<id>/rewards`, which matched the classifier exactly in live
+checks. The dashboard shows these first and then runs the full node-side scan.
+That scan's numbers replace the payer-side ones per day, and the two are
+cross-checked.
+
+Payer-side payout numbers are a preview only. The local cache (`cache.py`)
+and the dashboard's in-tab memory of finished days remain the only
+data-reuse layers. There is deliberately no pre-built or bundled snapshot.
+
+USD conversions use the mirror node's `/api/v1/network/exchangerate`: the
+on-chain rate, with `next_rate` once `current_rate.expiration_time` has
+passed. Daily node rewards × that day's rate came to ~$68.49/day for 0.0.3
+in late November 2026, consistent with the HIP-1064 default of $25,000/year,
+so this is the rate the network itself uses. Shown as an informational
+conversion only.

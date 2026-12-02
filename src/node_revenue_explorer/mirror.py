@@ -56,16 +56,20 @@ def api_get(path_or_url, params=None, retries=6):
             time.sleep(min(2**attempt, 30))
             continue
         if resp.status_code in (429, 500, 502, 503, 504):
+            last_exc = None
+            log(f"  ... mirror node returned HTTP {resp.status_code} on attempt {attempt + 1}/{retries}, retrying")
             time.sleep(min(2**attempt, 30))
             continue
         resp.raise_for_status()
         if SLEEP:
             time.sleep(SLEEP)
         return resp.json()
+    # Always RuntimeError once retries are exhausted (cli.py turns it into a
+    # friendly message) - previously a persistent 429/5xx escaped as a raw
+    # HTTPError traceback.
     if last_exc is not None:
         raise RuntimeError(f"giving up on {url} after {retries} attempts") from last_exc
-    resp.raise_for_status()
-    raise RuntimeError(f"giving up on {url}")
+    raise RuntimeError(f"giving up on {url} after {retries} attempts (HTTP {resp.status_code})")
 
 
 def paginate(path, params, key, on_page=None):
@@ -92,6 +96,35 @@ def paginate(path, params, key, on_page=None):
             return
         data = api_get(nxt)
         page += 1
+
+
+def exchange_rate():
+    """Hedera's on-chain HBAR/USD exchange rate, as {"usd_per_hbar", "as_of", "raw"}.
+
+    Same host as everything else - no third-party price API. The network sets
+    the HBAR amount of the daily node reward from this rate, so it's the
+    natural basis for an informational USD conversion. Returns None (never
+    raises) if it can't be fetched: USD figures are optional, HBAR never
+    depends on them.
+    """
+    try:
+        raw = api_get("/api/v1/network/exchangerate", retries=2)
+    except Exception:  # noqa: BLE001 - optional enrichment, must not break a report
+        return None
+    rate = usd_per_hbar(raw, time.time())
+    if rate is None:
+        return None
+    return {"usd_per_hbar": rate, "as_of": datetime.now(timezone.utc).isoformat(timespec="minutes"), "raw": raw}
+
+
+def usd_per_hbar(raw, now_sec):
+    """current_rate until its expiration_time, then next_rate."""
+    cur = (raw or {}).get("current_rate") or {}
+    nxt = (raw or {}).get("next_rate") or {}
+    r = nxt if nxt and cur.get("expiration_time") and now_sec >= cur["expiration_time"] else cur
+    if not r.get("hbar_equivalent"):
+        return None
+    return r["cent_equivalent"] / r["hbar_equivalent"] / 100
 
 
 def ts_key(ts):
