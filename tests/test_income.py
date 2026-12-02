@@ -209,6 +209,30 @@ class IncomeByDaySourcingTests(unittest.TestCase):
         self.assertEqual(seen, 2)
 
 
+    @patch("node_revenue_explorer.income._live_fetch_ranges")
+    def test_future_end_is_clamped_to_tomorrow(self, mock_live_fetch):
+        mock_live_fetch.return_value = ({}, 0)
+        today = income.datetime.now(income.timezone.utc).date()
+        with TemporaryDirectory() as d:
+            income.income_by_day(NODE, today.isoformat(), (today + income.timedelta(days=400)).isoformat(),
+                                 "1000000000.0", cache_path=Path(d) / "c.sqlite", show_progress=False)
+        fetched_ranges = mock_live_fetch.call_args[0][1]
+        self.assertEqual(fetched_ranges[-1][1], (today + income.timedelta(days=1)).isoformat())
+
+    @patch("node_revenue_explorer.income._live_fetch_ranges")
+    def test_settled_cutoff_is_taken_before_fetching(self, mock_live_fetch):
+        # The fetch "finishes" long after the day ended, but the run started while
+        # that day was still in progress: it must not be cached.
+        day = date(2026, 3, 1)
+        mock_live_fetch.return_value = ({(day, "node_fee_daily"): [1, 1]}, 1)
+        with TemporaryDirectory() as d, patch.object(income, "last_settled_day_end", return_value=day):
+            cache_path = Path(d) / "c.sqlite"
+            totals, _ = income.income_by_day(NODE, "2026-03-01", "2026-03-02", "1000000000.0",
+                                             cache_path=cache_path, show_progress=False)
+            self.assertEqual(income.cache_mod.covered_ranges(NODE, cache_path), [])
+        self.assertEqual(totals[(day, "node_fee_daily")], [1, 1])
+
+
 class LookupTransactionTests(unittest.TestCase):
     def _tx(self, transfers, node=None, name="CRYPTOTRANSFER"):
         return {

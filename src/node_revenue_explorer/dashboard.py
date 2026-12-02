@@ -107,7 +107,10 @@ def render_dashboard(rows, cutover_ts, mirror_url, node_directory, coverage=None
         "exchangeRate": exchange_rate,
         "defaults": defaults or {},
     }
-    data_json = json.dumps(payload).replace("</", "<\\/")
+    # Escape every "<" (not just "</"): operator-supplied node descriptions are
+    # free text, and e.g. "<!--<script>" inside a script element would put the
+    # HTML parser into an escaped state and swallow the rest of the page.
+    data_json = json.dumps(payload).replace("<", "\\u003c")
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -260,11 +263,12 @@ DASHBOARD_JS = r"""
     for (let d = start; d < end; d = addDaysStr(d, 1)) out.push(d);
     return out;
   }
-  // A UTC day is "settled" (safe to remember in-page) once it ended more than
-  // 15 minutes ago - the mirror node can lag consensus, so a day that only
-  // just ended may not be fully ingested yet.
-  function isSettledDay(day) {
-    return dateToEpoch(addDaysStr(day, 1)) + 15 * 60 <= Date.now() / 1000;
+  // A UTC day is "settled" (safe to remember in-page) if it had ended more
+  // than 15 minutes before the run STARTED - the mirror node can lag
+  // consensus, and a run that began before midnight may have read the end of
+  // that day before it happened. Always pass the run's start time.
+  function isSettledDay(day, asOfMs) {
+    return dateToEpoch(addDaysStr(day, 1)) + 15 * 60 <= asOfMs / 1000;
   }
 
   // ---------- classify.py, ported line-for-line (see module docstring) ----------
@@ -353,9 +357,19 @@ DASHBOARD_JS = r"""
         lastErr = err;  // network failure: back off and retry, same as mirror.py
         continue;
       }
-      if (resp.ok) return resp.json();
+      if (resp.ok) {
+        try {
+          return await resp.json();
+        } catch (err) {
+          if (err.name === "AbortError") throw err;
+          lastErr = err;  // stream reset / truncated body mid-read: retry like any network failure
+          continue;
+        }
+      }
       if ([429, 500, 502, 503, 504].indexOf(resp.status) !== -1) { lastErr = new Error("HTTP " + resp.status); continue; }
-      throw new Error("Mirror node error " + resp.status + " for " + full);
+      const e = new Error("Mirror node error " + resp.status + " for " + full);
+      e.status = resp.status;
+      throw e;
     }
     throw new Error("Mirror node unreachable after " + MAX_ATTEMPTS + " attempts (" + (lastErr ? lastErr.message : "unknown") + ")");
   }
@@ -469,7 +483,7 @@ DASHBOARD_JS = r"""
   function setRange(start, through) { $("start-input").value = start; $("end-input").value = through; }
   function presetRange(btn) {
     const through = addDaysStr(todayStr(), -1);  // last complete UTC day
-    if (btn.dataset.preset === "ytd") return [todayStr().slice(0, 4) + "-01-01", through];
+    if (btn.dataset.preset === "ytd") return [through.slice(0, 4) + "-01-01", through];
     return [addDaysStr(through, -(parseInt(btn.dataset.days, 10) - 1)), through];
   }
   function readHash() {
@@ -544,13 +558,13 @@ DASHBOARD_JS = r"""
 
     if (current) current.controller.abort();
     const run = {
-      controller: new AbortController(), node: node, start: start, through: through, end: end,
+      controller: new AbortController(), previewController: new AbortController(), startedAt: Date.now(), node: node, start: start, through: through, end: end,
       days: daysBetween(start, end), notes: notes, t0: performance.now(),
       dayData: {},        // day -> {stream: [tb, cnt]} for fully known days (cache / memo / scan)
       daySource: {},      // day -> "cache" | "memo" | "scan"
       payoutTotals: {},   // day -> {stream: [tb, cnt]} from the payer-side payout scan
       payoutDays: {},     // day -> true once the payer side is known for that day
-      payoutDone: false, scanDone: false, stopped: false, error: null,
+      payoutDone: false, scanDone: false, stopped: false, error: null, previewError: null, compared: 0,
       windows: [], scanStart: 0, payoutSecs: 0, payoutEligible: 0, txSeen: 0, pages: 0, mismatches: [],
     };
     current = run;
@@ -568,16 +582,22 @@ DASHBOARD_JS = r"""
     if (!needScan.length) { run.payoutDone = run.scanDone = true; renderReport(run); return; }
     renderReport(run);
 
-    const payoutP = fetchPayouts(run, needScan).catch(function (err) { return err; });
-    const scanP = fullScan(run, needScan).catch(function (err) { return err; });
-    const results = await Promise.all([payoutP, scanP]);
+    // The payer-side preview is optional: it gets its own controller, so its
+    // failure is only a warning and never aborts (or holds up) the
+    // authoritative full scan. Stop / a new run aborts both.
+    run.controller.signal.addEventListener("abort", function () { run.previewController.abort(); }, { once: true });
+    fetchPayouts(run, needScan).catch(function (err) {
+      if (err.name !== "AbortError" && run === current) { run.previewError = err.message; scheduleRender(); }
+    });
+    const scanErr = await fullScan(run, needScan).then(function () { return null; }, function (err) { return err; });
     if (run !== current) return;
-    for (const err of results) {
-      if (err instanceof Error) {
-        if (err.name === "AbortError") run.stopped = true;
-        else if (!run.error) run.error = err.message;
-      }
+    if (scanErr) {
+      if (scanErr.name === "AbortError") run.stopped = true;
+      else run.error = scanErr.message;
     }
+    // The scan is authoritative: abort a still-running preview and finish now,
+    // cross-checking whatever payer-side days had already arrived.
+    if (!run.payoutDone) run.previewController.abort();
     crossCheck(run);
     renderReport(run);
   }
@@ -611,8 +631,8 @@ DASHBOARD_JS = r"""
     const tasks = [];
     for (const span of contiguousSpans(missing, PAYOUT_SPAN_DAYS)) tasks.push({ kind: "payouts", span: span });
     for (const span of contiguousSpans(eligible, 90)) tasks.push({ kind: "staking", span: span });
-    const signal = run.controller.signal;
-    await runQueue(tasks, PAYOUT_CONCURRENCY, run.controller, async function (task) {
+    const signal = run.previewController.signal;
+    await runQueue(tasks, PAYOUT_CONCURRENCY, run.previewController, async function (task) {
       const range = [["timestamp", "gte:" + dateToEpoch(task.span.start)], ["timestamp", "lt:" + dateToEpoch(task.span.end)],
         ["order", "asc"], ["limit", "100"]];
       if (task.kind === "payouts") {
@@ -632,7 +652,7 @@ DASHBOARD_JS = r"""
     });
     for (const d of missing) {
       const txs = Array.from(collected[d].values());
-      if (isSettledDay(d)) payoutMemo[d] = txs;
+      if (isSettledDay(d, run.startedAt)) payoutMemo[d] = txs;
     }
     for (const d of eligible) {
       const totals = {};
@@ -731,7 +751,7 @@ DASHBOARD_JS = r"""
       if (--pendingByDay[w.day] === 0) {
         run.dayData[w.day] = acc;
         run.daySource[w.day] = "scan";
-        if (isSettledDay(w.day)) scannedMemo[run.node + "|" + w.day] = acc;
+        if (isSettledDay(w.day, run.startedAt)) scannedMemo[run.node + "|" + w.day] = acc;
       }
       scheduleRender();
     });
@@ -742,8 +762,10 @@ DASHBOARD_JS = r"""
   // if they don't, say so (flag, don't guess).
   function crossCheck(run) {
     run.mismatches = [];
+    run.compared = 0;
     for (const day of run.days) {
       if (run.daySource[day] !== "scan" || !run.payoutDays[day]) continue;
+      run.compared++;
       for (const s in PAYOUT_STREAMS) {
         const a = (run.payoutTotals[day][s] || [0])[0];
         const b = (run.dayData[day][s] || [0])[0];
@@ -782,7 +804,7 @@ DASHBOARD_JS = r"""
         categoryTotals[cat] = (categoryTotals[cat] || 0) + d.totals[s][0];
       }
     }
-    const busy = !(run.payoutDone && run.scanDone) && !run.stopped && !run.error;
+    const busy = !run.scanDone && !run.stopped && !run.error;
     const parts = [];
 
     parts.push('<div class="meta">Node account <strong>' + escapeHtml(nodeLabel(run.node)) + '</strong> &middot; ' +
@@ -793,6 +815,7 @@ DASHBOARD_JS = r"""
 
     const warnings = run.notes.slice();
     if (run.error) warnings.push("Mirror node problem: " + run.error + ". Showing what was loaded; run again to retry.");
+    if (run.previewError && !run.scanDone) warnings.push("The quick payout preview failed (" + run.previewError + "); the full scan continues and its totals are unaffected.");
     if ((streamTotals["fees_and_rewards_combined"] || [0])[0]) {
       warnings.push("Some credits debited both 0.0.802 and 0.0.801 in the same transaction (fees_and_rewards_combined). This is not expected under the current design and needs manual review.");
     }
@@ -844,7 +867,8 @@ DASHBOARD_JS = r"""
       }
       if (run.error) return "";
       const fresh = run.days.filter(function (d) { return run.daySource[d] === "scan"; }).length;
-      const check = fresh && !run.mismatches.length ? ' <span class="ok-note">&#10003; Payer-side and node-side payout totals match.</span>' : '';
+      const check = run.compared && !run.mismatches.length
+        ? ' <span class="ok-note">&#10003; Payer-side and node-side payout totals match (' + run.compared + ' day' + (run.compared === 1 ? '' : 's') + ' compared).</span>' : '';
       return '<div class="progress-panel">Complete: every credit to this node classified for all ' + run.days.length + ' day(s)' +
         (fresh ? ' (' + run.txSeen.toLocaleString("en-US") + ' credits scanned in ' + run.pages.toLocaleString("en-US") + ' pages, ' + fmtDuration(elapsed) + ')' : ' (already known, no network needed)') +
         '.' + check + '</div>';
@@ -870,8 +894,8 @@ DASHBOARD_JS = r"""
     const pageRate = scanElapsed > 2 ? run.pages / scanElapsed : 0;
     const eta = pageRate && run.pages > 20 ? "~" + fmtDuration(remainingPages / pageRate) + " left (~" + remainingPages.toLocaleString("en-US") + " pages, estimate firms up as it goes)" : "estimating time left...";
     const legacyDays = run.days.length - (run.payoutEligible || 0) - run.days.filter(function (d) { return run.daySource[d] === "cache" || run.daySource[d] === "memo"; }).length;
-    const head = !run.payoutDone ? 'Loading daily payouts and rewards...'
-      : (run.payoutEligible ? 'Daily payouts, rewards and staking loaded in ' + fmtDuration(run.payoutSecs || 0) + '. Now scanning direct query payments for the complete picture...'
+    const head = (!run.payoutDone && !run.previewError) ? 'Loading daily payouts and rewards...'
+      : (run.payoutDone && run.payoutEligible ? 'Daily payouts, rewards and staking loaded in ' + fmtDuration(run.payoutSecs || 0) + '. Now scanning direct query payments for the complete picture...'
         : 'Scanning every credit to this node...') +
         (legacyDays > 0 && PAYOUT_START ? ' Days before ' + PAYOUT_START + ' (legacy per-transaction fees) appear as their scan completes.' : '');
     return '<div class="progress-panel"><div class="progress-row"><strong>' + head + '</strong>' +
@@ -956,6 +980,7 @@ DASHBOARD_JS = r"""
   function downloadCsv(run, days) {
     const lines = [["date_utc", "stream", "category", "tinybars", "hbar", "transactions", "day_status"].join(",")];
     for (const d of days) {
+      if (d.status === "pending") { lines.push([d.day, "", "", "", "", "", "not_loaded"].join(",")); continue; }
       for (const s of Object.keys(d.totals).sort()) {
         const [tb, cnt] = d.totals[s];
         lines.push([d.day, s, DATA.category[s] || s, tb, (tb / TINYBARS_PER_HBAR).toFixed(8), cnt,
@@ -974,12 +999,24 @@ DASHBOARD_JS = r"""
   $("run-report-btn").addEventListener("click", runReport);
 
   // ---------- single transaction lookup ----------
-  function normalizeTxId(raw) {
+  // Returns a mirror node path. HashScan links carry the transaction id in
+  // ?tid= and the consensus timestamp in the path; a bare timestamp is looked
+  // up by timestamp.
+  function txLookupPath(raw) {
     raw = raw.trim();
-    const fromUrl = raw.match(/transaction\/([^/?#]+)/);   // HashScan link
-    if (fromUrl) raw = decodeURIComponent(fromUrl[1]);
-    const m = raw.match(/^(\d+\.\d+\.\d+)@(\d+)\.(\d+)$/);
-    return m ? (m[1] + "-" + m[2] + "-" + m[3]) : raw;
+    let candidate = raw;
+    if (/^https?:\/\//i.test(raw)) {
+      try {
+        const u = new URL(raw);
+        const tid = u.searchParams.get("tid");
+        const seg = (u.pathname.match(/transaction\/([^/]+)/) || [])[1];
+        candidate = tid || (seg ? decodeURIComponent(seg) : raw);
+      } catch (e) { candidate = raw; }
+    }
+    if (/^\d+\.\d+$/.test(candidate)) return { path: "/api/v1/transactions?timestamp=" + candidate, label: candidate };
+    const m = candidate.match(/^(\d+\.\d+\.\d+)@(\d+)\.(\d+)$/);
+    const id = m ? (m[1] + "-" + m[2] + "-" + m[3]) : candidate;
+    return { path: "/api/v1/transactions/" + encodeURIComponent(id), label: id };
   }
   function tsIso(ts) {
     const [sec, nanos] = tsKey(ts);
@@ -1008,11 +1045,12 @@ DASHBOARD_JS = r"""
     $("tx-results").innerHTML = "";
     $("report-results").innerHTML = "";
     if (!rawTxId) { setStatus("Enter a transaction ID.", true); return; }
-    const txId = normalizeTxId(rawTxId);
+    const lookup = txLookupPath(rawTxId);
+    const txId = lookup.label;
     const mySeq = ++txSeq;
     try {
       setStatus("Looking up transaction...");
-      const data = await apiGet("/api/v1/transactions/" + encodeURIComponent(txId));
+      const data = await apiGet(lookup.path);
       if (mySeq !== txSeq || current) return;
       const txs = data.transactions || [];
       setStatus("");
@@ -1051,7 +1089,10 @@ DASHBOARD_JS = r"""
         '<tr class="total-row"><td>Total (' + results.length + ' node account' + (results.length === 1 ? '' : 's') + ')</td><td></td><td></td><td class="num">' + hbarFull(total) + '</td>' +
         (rate ? '<td class="num">' + escapeHtml(usdText(total)) + '</td>' : '') + '</tr></table>' + explain;
     } catch (err) {
-      if (mySeq === txSeq) setStatus("Could not reach the mirror node: " + err.message, true);
+      if (mySeq !== txSeq) return;
+      if (err.status === 404) { setStatus(""); $("tx-results").innerHTML = '<div class="not-related">Transaction not found</div>'; }
+      else if (err.status === 400) setStatus("That doesn't look like a valid transaction ID (expected 0.0.X-seconds-nanos, 0.0.X@seconds.nanos, or a HashScan transaction link).", true);
+      else setStatus("Could not reach the mirror node: " + err.message, true);
     }
   });
 

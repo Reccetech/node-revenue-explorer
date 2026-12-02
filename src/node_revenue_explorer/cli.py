@@ -106,10 +106,14 @@ def _print_summary(node_account, start, end, category_totals, usd_rate):
 
 
 def run_dashboard(args):
-    rows = gather_embedded_rows()
-    coverage = gather_coverage()
     directory = node_directory()  # fetched live each run, per PRD - never a stale cached list
     cutover = _resolve_cutover(args)
+    if cutover == boundaries.KNOWN_REGIME_B_CUTOVER:
+        rows, coverage = gather_embedded_rows(), gather_coverage()
+    else:
+        # Cached rows were classified with the known cutover; with an override
+        # the dashboard must fetch everything live instead.
+        rows, coverage = [], {}
     rate = mirror.exchange_rate()
     defaults = {}
     if args.node_account:

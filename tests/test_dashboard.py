@@ -87,6 +87,16 @@ class RenderDashboardTests(unittest.TestCase):
             cache.store(NODE, "2026-11-03", "2026-11-05", {}, cache_path=cache_path)
             self.assertEqual(dashboard.gather_coverage(cache_path), {NODE: [["2026-11-01", "2026-11-05"]]})
 
+    def test_operator_text_cannot_break_out_of_the_embedded_json(self):
+        directory = [{"account": NODE, "node_id": 0, "company": "Evil <!--<script> </script><b>Corp"}]
+        html_text = dashboard.render_dashboard([], "1000000000.0", "https://mainnet.mirrornode.hedera.com", directory)
+        start = html_text.index('<script type="application/json" id="embedded-data">') + len(
+            '<script type="application/json" id="embedded-data">'
+        )
+        raw = html_text[start:html_text.index("</script>", start)]
+        self.assertNotIn("<", raw)
+        self.assertEqual(json.loads(raw)["nodeDirectory"], directory)
+
     def test_handles_empty_rows_without_crashing(self):
         html_text = dashboard.render_dashboard([], "1000000000.0", "https://mainnet.mirrornode.hedera.com", [])
         self.assertIn("Node Revenue Explorer", html_text)

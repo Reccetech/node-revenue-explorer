@@ -226,6 +226,14 @@ def income_by_day(node_account, start, end, cutover_ts, basis="paid", split_rewa
     future date can't be frozen into the cache.
     """
     cache_path = cache_path if cache_path is not None else cache_mod.DEFAULT_CACHE_PATH
+    # Decided BEFORE fetching: a run that starts before midnight and finishes
+    # after it must not cache a day whose last minutes it read too early.
+    settled_end = last_settled_day_end()
+    # Nothing exists after today; don't spend requests on future days.
+    tomorrow = (datetime.now(timezone.utc).date() + timedelta(days=1)).isoformat()
+    end = min(end, tomorrow)
+    if start >= end:
+        return {}, 0
     node = get_node(node_account) if split_rewards else None
     has_block_node = bool(node and associated_ids(node))
     use_cache = use_cache and basis == "paid" and not split_rewards
@@ -242,7 +250,6 @@ def income_by_day(node_account, start, end, cutover_ts, basis="paid", split_rewa
         if not use_cache:
             return fetched, sum(cnt for _, cnt in fetched.values())
 
-        settled_end = last_settled_day_end()
         for g_start, g_end in gaps:
             g_s, g_e = date_cls.fromisoformat(g_start), date_cls.fromisoformat(g_end)
             store_end = min(g_e, settled_end)
