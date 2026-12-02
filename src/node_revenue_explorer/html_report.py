@@ -484,7 +484,7 @@ def render_transaction_report(transaction_id, mirror_url, tx, results, related, 
     detail = f"""
 <h2>Node revenue in this transaction</h2>
 <table>
-<tr><th>Node account</th><th>Stream</th><th>Category</th><th>Amount</th></tr>
+<tr><th>Node account</th><th>Stream</th><th>Category</th><th class="num">Amount</th></tr>
 {''.join(rows)}
 </table>
 {_what_this_means_html(results)}
