@@ -24,7 +24,40 @@ Code, etc.) to check and install it if needed, then run the commands below.
 You don't need to install anything else - no Node, no build tools, nothing
 beyond Python itself and the one package below.
 
+## Get the code
+
+If you don't already have this repo on your machine:
+
+1. Go to <https://github.com/Reccetech/node-revenue-explorer> in your
+   browser.
+2. Click the green **Code** button, then **Download ZIP**.
+3. Find the downloaded ZIP file (usually in your Downloads folder),
+   right-click it, and choose **Extract All...** (Windows) or double-click
+   it (macOS) to unzip it. Pick somewhere easy to find, like your Desktop.
+4. You'll now have a folder named `node-revenue-explorer-main` (or similar)
+   containing this `README.md`, `run.py`, etc. All the commands below are
+   run from inside that folder.
+
+If you have `git` and prefer it: `git clone
+https://github.com/Reccetech/node-revenue-explorer.git`.
+
 ## Setup
+
+**Windows**: open the extracted folder in File Explorer, hold **Shift**,
+right-click in an empty area of the folder, and choose **Open PowerShell
+window here** (or **Open in Terminal**) — this puts you in the right folder
+automatically. Then run:
+
+```bash
+pip install -r requirements.txt
+```
+
+If `pip` isn't recognized, try `py -m pip install -r requirements.txt`
+instead - the `py` launcher ships with the official Windows Python installer
+and finds your Python install even when `pip`/`python` aren't on PATH. If
+neither works, install Python from
+[python.org](https://www.python.org/downloads/) (check "Add Python to PATH"
+during setup) and try again.
 
 **macOS** usually ships with `python3`/`pip3`, not plain `python`/`pip` (that
 name is sometimes taken by Python 2, or missing entirely). Open Terminal and
@@ -37,19 +70,6 @@ python3 -m pip install -r requirements.txt
 If that fails with "command not found," install Python from
 [python.org](https://www.python.org/downloads/) or via `brew install python3`
 (if you use Homebrew), then try again.
-
-**Windows**: open PowerShell (or Command Prompt) and run:
-
-```bash
-pip install -r requirements.txt
-```
-
-If `pip` isn't recognized, try `py -m pip install -r requirements.txt`
-instead - the `py` launcher ships with the official Windows Python installer
-and finds your Python install even when `pip`/`python` aren't on PATH. If
-neither works, install Python from
-[python.org](https://www.python.org/downloads/) (check "Add Python to PATH"
-during setup) and try again.
 
 The command examples below all use `python`/`pip`; swap in `python3`/`pip3`
 or `py` per the above if the plain form doesn't work on your machine.
