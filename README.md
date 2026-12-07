@@ -24,7 +24,7 @@ Code, etc.) to check and install it if needed, then run the commands below.
 You don't need to install anything else - no Node, no build tools, nothing
 beyond Python itself and the one package below.
 
-## Get the code
+## Step 1: Get the code
 
 If you don't already have this repo on your machine:
 
@@ -33,20 +33,53 @@ If you don't already have this repo on your machine:
 2. Click the green **Code** button, then **Download ZIP**.
 3. Find the downloaded ZIP file (usually in your Downloads folder),
    right-click it, and choose **Extract All...** (Windows) or double-click
-   it (macOS) to unzip it. Pick somewhere easy to find, like your Desktop.
-4. You'll now have a folder named `node-revenue-explorer-main` (or similar)
-   containing this `README.md`, `run.py`, etc. All the commands below are
-   run from inside that folder.
+   it (macOS) to unzip it. Pick somewhere easy to find, like your Desktop —
+   not your Downloads folder, so it doesn't get lost among other downloads.
+4. Open the folder you just extracted. You should see a `README.md`,
+   `run.py`, a `src` folder, and a few others directly inside it (if you
+   instead see one single folder and nothing else, open that folder too —
+   some unzip tools add an extra layer).
 
 If you have `git` and prefer it: `git clone
 https://github.com/Reccetech/node-revenue-explorer.git`.
 
-## Setup
+## Step 2: Open a terminal inside that exact folder
 
-**Windows**: open the extracted folder in File Explorer, hold **Shift**,
-right-click in an empty area of the folder, and choose **Open PowerShell
-window here** (or **Open in Terminal**) — this puts you in the right folder
-automatically. Then run:
+Every command in this guide has to be typed into a terminal that is
+*already sitting inside* the folder from Step 1. Opening a terminal any
+other way (Start menu search, a desktop shortcut, Spotlight) puts it in some
+other folder instead, usually your home folder — the commands below will
+then fail with an error like `can't open file 'run.py': No such file or
+directory`. If you ever see that error, it means this step needs to be
+redone, not that something is broken.
+
+**Windows**: with the folder open in File Explorer (from Step 1), hold
+**Shift** and right-click in an empty area inside the folder (not on a
+file). Choose **Open PowerShell window here** (or **Open in Terminal** on
+Windows 11) from the menu. A terminal window opens, already in the right
+place.
+
+**macOS**: open Terminal (Spotlight → type `Terminal` → Enter), type `cd `
+(with a trailing space, don't press Enter yet), then drag the extracted
+folder from Finder straight onto the Terminal window — it fills in the
+correct path for you. Now press Enter.
+
+**Check you're in the right place** before going any further — type this
+and press Enter:
+
+```bash
+dir
+```
+
+(On macOS, type `ls` instead.) You should see `run.py`, `README.md`,
+`requirements.txt`, and a few folders in the output. If you don't, you're
+in the wrong folder — go back and redo this step rather than continuing.
+
+## Step 3: Install the one required package
+
+In that same terminal window, run:
+
+**Windows:**
 
 ```bash
 pip install -r requirements.txt
@@ -60,8 +93,7 @@ neither works, install Python from
 during setup) and try again.
 
 **macOS** usually ships with `python3`/`pip3`, not plain `python`/`pip` (that
-name is sometimes taken by Python 2, or missing entirely). Open Terminal and
-run:
+name is sometimes taken by Python 2, or missing entirely):
 
 ```bash
 python3 -m pip install -r requirements.txt
@@ -71,10 +103,17 @@ If that fails with "command not found," install Python from
 [python.org](https://www.python.org/downloads/) or via `brew install python3`
 (if you use Homebrew), then try again.
 
-The command examples below all use `python`/`pip`; swap in `python3`/`pip3`
-or `py` per the above if the plain form doesn't work on your machine.
+This prints a few lines ending in something like `Successfully installed
+...` (or `Requirement already satisfied` if you've run it before either
+way). The command examples below all use `python`/`pip`; swap in
+`python3`/`pip3` or `py` per the above if the plain form doesn't work on
+your machine.
 
 ## Usage
+
+Run every command below from that same terminal window from Step 2 (or a
+new one reopened the same way) — not a fresh terminal opened some other
+way.
 
 ### Your node's revenue for the last year
 
