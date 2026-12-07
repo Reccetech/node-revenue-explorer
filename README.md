@@ -82,18 +82,25 @@ In that same terminal window, run:
 **Windows:**
 
 ```bash
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 ```
 
-If `pip` isn't recognized, try `py -m pip install -r requirements.txt`
+Using `python -m pip` (not just `pip`) matters: if your machine has more
+than one Python installed, plain `pip` can silently install into a
+*different* one than `python` runs — everything looks fine here, but the
+next step fails with `ModuleNotFoundError: No module named 'requests'`.
+`python -m pip` always installs into the exact Python that's about to run
+`run.py`, so this can't happen.
+
+If that's not recognized at all, try `py -m pip install -r requirements.txt`
 instead - the `py` launcher ships with the official Windows Python installer
-and finds your Python install even when `pip`/`python` aren't on PATH. If
-neither works, install Python from
+and finds your Python install even when `python` isn't on PATH. If neither
+works, install Python from
 [python.org](https://www.python.org/downloads/) (check "Add Python to PATH"
 during setup) and try again.
 
-**macOS** usually ships with `python3`/`pip3`, not plain `python`/`pip` (that
-name is sometimes taken by Python 2, or missing entirely):
+**macOS** usually ships with `python3`, not plain `python` (that name is
+sometimes taken by Python 2, or missing entirely):
 
 ```bash
 python3 -m pip install -r requirements.txt
@@ -105,9 +112,12 @@ If that fails with "command not found," install Python from
 
 This prints a few lines ending in something like `Successfully installed
 ...` (or `Requirement already satisfied` if you've run it before either
-way). The command examples below all use `python`/`pip`; swap in
-`python3`/`pip3` or `py` per the above if the plain form doesn't work on
-your machine.
+way). If you instead see `ModuleNotFoundError: No module named 'requests'`
+when you get to Step 4, re-run this exact command again, in the same
+terminal, right before trying Step 4 again — don't run it in a different
+terminal window than the one you'll run `run.py` in. The command examples
+below all use `python`; swap in `python3` or `py` per the above if the plain
+form doesn't work on your machine.
 
 ## Usage
 
@@ -245,7 +255,7 @@ question for your own accountants.
 ## Running the tests
 
 ```bash
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 python -m unittest discover -s tests
 ```
 
