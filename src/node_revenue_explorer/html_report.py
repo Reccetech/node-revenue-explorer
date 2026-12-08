@@ -27,7 +27,9 @@ DISCLAIMER = (
 
 # Fixed display order + sentence-case labels for the 5 categories classify.py
 # produces. Order matters: it's the categorical color assignment order, not
-# just a display convenience (see the dataviz skill's color-formula).
+# just a display convenience (see the dataviz skill's color-formula). Used
+# by dashboard.py's classified breakdown view; the date-range HTML report
+# itself is gross/unclassified (see render_date_range_report).
 CATEGORY_ORDER = ["fee_revenue", "network_reward", "staking_reward", "mixed_review", "not_node_income"]
 CATEGORY_LABELS = {
     "fee_revenue": "Fee revenue",
@@ -129,9 +131,6 @@ h2 + ul { margin: 0.5rem 0 1rem; padding-left: 1.3rem; font-size: 0.9rem; line-h
 .hero .hero-label { font-size: 0.78rem; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.04em; }
 .hero .hero-value { font-size: 2.4rem; font-weight: 600; line-height: 1.2; margin-top: 0.15rem; }
 
-.stat-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 0.75rem; margin: 0.75rem 0 1.5rem; }
-.stat-tile { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 0.85rem 1rem; }
-.stat-tile .stat-value { font-size: 1.3rem; font-weight: 600; margin-top: 0.4rem; }
 
 table { border-collapse: separate; border-spacing: 0; width: 100%; margin-top: 0.75rem; font-size: 0.88rem;
   background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
@@ -143,7 +142,6 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 td.num { color: var(--text-primary); }
 .hero .hero-usd { font-size: 1.15rem; font-weight: 500; margin-top: 0.1rem; }
 .rate-note { font-size: 0.8rem; color: var(--text-secondary); margin-top: 0.25rem; max-width: 52rem; }
-.stat-tile .stat-usd { font-size: 0.85rem; color: var(--text-secondary); margin-top: 0.15rem; }
 
 .badge {
   display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.2rem 0.65rem; border-radius: 999px;
@@ -336,42 +334,57 @@ def _what_this_means_html(results):
     return f'<h2>What this means</h2>\n<ul>{"".join(lines)}</ul>'
 
 
-def _usd(tinybars, usd_rate):
-    value = tinybars / TINYBARS_PER_HBAR * usd_rate["usd_per_hbar"]
-    if value and abs(value) < 0.01:
-        return "&lt;$0.01"
-    return f"${value:,.2f}"
-
-
-def _hero_html(category_totals, usd_rate=None):
-    total = category_totals.get("fee_revenue", 0) + category_totals.get("network_reward", 0)
+def _ledger_hero_html(total):
     usd_html = ""
-    if usd_rate:
-        usd_html = (
-            f'<div class="hero-usd">&asymp; {_usd(total, usd_rate)} USD</div>'
-            f'<div class="rate-note">At Hedera&rsquo;s on-chain HBAR/USD exchange rate when this report was generated '
-            f'(${usd_rate["usd_per_hbar"]:.5f} per HBAR, {_e(usd_rate["as_of"])}). An informational conversion at '
-            f'that rate, not the value on the day received.</div>'
-        )
+    if total["income_usd"] is not None:
+        usd_html = f'<div class="hero-usd">&asymp; ${total["income_usd"]:,.2f} USD</div>'
     return (
-        '<div class="hero"><div class="hero-label">Total node income (fee revenue + network reward)</div>'
-        f'<div class="hero-value">{_hbar(total)} HBAR</div>{usd_html}</div>'
+        '<div class="hero"><div class="hero-label">Total net HBAR received</div>'
+        f'<div class="hero-value">{_hbar(total["net_tb"])} HBAR</div>{usd_html}'
+        '<div class="rate-note">Every credit minus every debit for this account, with no fee/reward/staking '
+        'split. Valued day by day at Hedera&rsquo;s on-chain HBAR/USD exchange rate as of each day&rsquo;s close '
+        '- not today&rsquo;s rate. This is a gross figure, not just node income; see the daily detail below for '
+        'incoming/outgoing and the account balance.</div></div>'
     )
 
 
-def _stat_tiles_html(category_totals, usd_rate=None):
-    tiles = []
-    for cat in CATEGORY_ORDER:
-        if cat not in category_totals:
-            continue
-        usd_html = f'<div class="stat-usd">&asymp; {_usd(category_totals[cat], usd_rate)}</div>' if usd_rate else ""
-        tiles.append(
-            f'<div class="stat-tile">{_badge(cat)}<div class="stat-value">{_hbar(category_totals[cat])} HBAR</div>'
-            f'{usd_html}</div>'
-        )
-    if not tiles:
-        return ""
-    return f'<div class="stat-tiles">{"".join(tiles)}</div>'
+def _ledger_row_html(r):
+    price = f'${r["usd_per_hbar"]:.5f}' if r["usd_per_hbar"] is not None else "&mdash;"
+    income = f'${r["income_usd"]:,.2f}' if r["income_usd"] is not None else "&mdash;"
+    balance = f'{_hbar(r["balance_tb"])} HBAR' if r["balance_tb"] is not None else "&mdash;"
+    return (
+        f'<tr><td>{_e(r["date"].isoformat())}</td>'
+        f'<td class="num">{_hbar(r["net_tb"])} HBAR</td>'
+        f'<td class="num">{price}</td>'
+        f'<td class="num">{income}</td>'
+        f'<td class="num">{_hbar(r["incoming_tb"])} HBAR</td>'
+        f'<td class="num">{_hbar(r["outgoing_tb"])} HBAR</td>'
+        f'<td class="num">{balance}</td></tr>'
+    )
+
+
+def _ledger_table_html(rows, total):
+    body_rows = "".join(_ledger_row_html(r) for r in rows)
+    total_income = f'${total["income_usd"]:,.2f}' if total["income_usd"] is not None else "&mdash;"
+    total_row = (
+        f'<tr class="total-row"><td>Total</td>'
+        f'<td class="num">{_hbar(total["net_tb"])} HBAR</td>'
+        f'<td class="num"></td>'
+        f'<td class="num">{total_income}</td>'
+        f'<td class="num">{_hbar(total["incoming_tb"])} HBAR</td>'
+        f'<td class="num">{_hbar(total["outgoing_tb"])} HBAR</td>'
+        f'<td class="num"></td></tr>'
+    )
+    return f"""
+<h2>Daily ledger</h2>
+<table>
+<tr><th>Date (UTC)</th><th class="num">Net HBAR</th><th class="num">HBAR Price</th>
+<th class="num">Daily Income</th><th class="num">Incoming</th><th class="num">Outgoing</th>
+<th class="num">Balance</th></tr>
+{body_rows}
+{total_row}
+</table>
+"""
 
 
 def _page(title, body, form_html=""):
@@ -406,8 +419,8 @@ def _warnings_html(warnings):
     return f"<h2>Warnings</h2>\n{items}"
 
 
-def render_date_range_report(node_account, start, end, basis, mirror_url, totals, category_totals,
-                              transactions_scanned, cutover, warnings, form_defaults=None, usd_rate=None):
+def render_date_range_report(node_account, start, end, basis, mirror_url, rows, total,
+                              transactions_scanned, cutover, warnings, form_defaults=None):
     form_html = _forms_html(node=node_account, start=start, end=end, basis=basis) if form_defaults is not None else ""
     generated_at = datetime.now(timezone.utc).isoformat()
     meta = (
@@ -424,29 +437,7 @@ def render_date_range_report(node_account, start, end, basis, mirror_url, totals
             f'{_e(cutover)}</div>'
         )
 
-    summary = f"""
-<h2>Summary by category</h2>
-{_hero_html(category_totals, usd_rate)}
-{_stat_tiles_html(category_totals, usd_rate)}
-"""
-
-    detail_rows = "".join(
-        f'<tr><td>{_e(day)}</td>'
-        f'<td>{_e(STREAM_LABELS.get(stream, stream))}</td>'
-        f'<td>{_badge(CATEGORY[stream])}</td>'
-        f'<td class="num">{_hbar(tb)} HBAR</td>'
-        f'<td class="num">{count}</td></tr>'
-        for (day, stream), (tb, count) in sorted(totals.items())
-    )
-    detail = f"""
-<h2>Daily detail</h2>
-<table>
-<tr><th>Date (UTC)</th><th>Stream</th><th>Category</th><th class="num">Total</th><th class="num">Transactions</th></tr>
-{detail_rows}
-</table>
-"""
-
-    body = meta + cutover_html + _warnings_html(warnings) + summary + detail
+    body = meta + cutover_html + _warnings_html(warnings) + _ledger_hero_html(total) + _ledger_table_html(rows, total)
     return _page(f"Node revenue report: {node_account}", body, form_html)
 
 
@@ -484,7 +475,7 @@ def render_transaction_report(transaction_id, mirror_url, tx, results, related, 
     detail = f"""
 <h2>Node revenue in this transaction</h2>
 <table>
-<tr><th>Node account</th><th>Stream</th><th>Category</th><th class="num">Amount</th></tr>
+<tr><th>Node account</th><th>Revenue type</th><th>Category</th><th class="num">Amount</th></tr>
 {''.join(rows)}
 </table>
 {_what_this_means_html(results)}

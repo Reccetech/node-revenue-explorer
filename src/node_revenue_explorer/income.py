@@ -8,7 +8,7 @@ from datetime import date as date_cls
 from datetime import datetime, timedelta, timezone
 
 from . import cache as cache_mod
-from .classify import CATEGORY, PERIOD_STREAMS, STREAM_LABELS, classify
+from .classify import CATEGORY, PERIOD_STREAMS, STREAM_LABELS, classify, net_transfers
 from .mirror import api_get, date_to_epoch, ts_dt, ts_key
 from .nodes import associated_ids, get_node
 from .progress import ProgressBar
@@ -71,10 +71,10 @@ def _initial_windows(ranges, cutover_ts, max_workers):
     return windows
 
 
-def _credit_params(node_account, lo_param, hi_sec):
+def _tx_params(node_account, lo_param, hi_sec, tx_type="credit"):
     return [
         ("account.id", node_account),
-        ("type", "credit"),
+        ("type", tx_type),
         ("timestamp", lo_param),
         ("timestamp", f"lt:{hi_sec}"),
         ("order", "asc"),
@@ -82,8 +82,9 @@ def _credit_params(node_account, lo_param, hi_sec):
     ]
 
 
-def _scan_windows(node_account, windows, on_tx, max_workers=20, progress=None):
-    """Fetch every credit to node_account across `windows`, concurrently.
+def _scan_windows(node_account, windows, on_tx, max_workers=20, progress=None, tx_type="credit"):
+    """Fetch every credit (or, with tx_type="debit", every debit) to node_account
+    across `windows`, concurrently.
 
     The mirror node's cursor (links.next) is sequential within a query, but
     independent time windows aren't, so windows run in a thread pool. Page
@@ -111,7 +112,7 @@ def _scan_windows(node_account, windows, on_tx, max_workers=20, progress=None):
     def work(window):
         lo_param, lo_sec, hi_sec = window
         pos = lo_sec
-        data = api_get("/api/v1/transactions", _credit_params(node_account, lo_param, hi_sec))
+        data = api_get("/api/v1/transactions", _tx_params(node_account, lo_param, hi_sec, tx_type))
         first_page = True
         while True:
             txs = data.get("transactions") or []
@@ -135,7 +136,7 @@ def _scan_windows(node_account, windows, on_tx, max_workers=20, progress=None):
                             sub_hi = hi_sec if i == k - 1 else sub_lo + step
                             submit((f"gte:{sub_lo}", sub_lo, sub_hi))
                         hi_sec = last_sec + step
-                        nxt = ("/api/v1/transactions", _credit_params(node_account, f"gt:{last_ts}", hi_sec))
+                        nxt = ("/api/v1/transactions", _tx_params(node_account, f"gt:{last_ts}", hi_sec, tx_type))
                 reached = min(last_sec, hi_sec)
                 if reached > pos:
                     if progress is not None:
@@ -264,6 +265,73 @@ def income_by_day(node_account, start, end, cutover_ts, basis="paid", split_rewa
     return final, seen
 
 
+OUTGOING_STREAM = "outgoing"
+
+
+def _debit_cache_key(node_account):
+    """Synthetic cache key so outgoing totals reuse the credit cache's
+    records/coverage tables without a schema change - debits are tracked as
+    if they were a node named "debit:<account>" with one pseudo-stream."""
+    return f"debit:{node_account}"
+
+
+def _live_fetch_outgoing(node_account, ranges, max_workers=20):
+    """Fetch every debit from node_account across disjoint [start, end) date
+    ranges. Returns {(date, "outgoing"): [tinybars, count]}, restricted to
+    dates inside the requested ranges.
+
+    Node accounts mostly just receive, so this doesn't carry its own
+    progress bar - it reuses the same windowed/parallel scan as credits,
+    filtered to type=debit instead.
+    """
+    windows = _initial_windows(ranges, None, max_workers)
+    totals = defaultdict(lambda: [0, 0])
+
+    def on_tx(tx):
+        debited = -net_transfers(tx).get(node_account, 0)
+        if debited > 0:
+            day = ts_dt(tx["consensus_timestamp"]).date()
+            totals[(day, OUTGOING_STREAM)][0] += debited
+            totals[(day, OUTGOING_STREAM)][1] += 1
+
+    _scan_windows(node_account, windows, on_tx, max_workers=max_workers, tx_type="debit")
+    bounds = [(date_cls.fromisoformat(s), date_cls.fromisoformat(e)) for s, e in ranges]
+    return {key: val for key, val in totals.items() if any(s <= key[0] < e for s, e in bounds)}
+
+
+def outgoing_by_day(node_account, start, end, max_workers=20, cache_path=None, use_cache=True):
+    """Return {date: tinybars} debited from node_account in [start, end).
+
+    Same settled-day caching discipline as income_by_day, keyed under a
+    synthetic node name so it doesn't collide with that node's credit rows.
+    """
+    cache_path = cache_path if cache_path is not None else cache_mod.DEFAULT_CACHE_PATH
+    settled_end = last_settled_day_end()
+    tomorrow = (datetime.now(timezone.utc).date() + timedelta(days=1)).isoformat()
+    end = min(end, tomorrow)
+    if start >= end:
+        return {}
+    cache_key = _debit_cache_key(node_account)
+
+    gaps = cache_mod.missing_ranges(cache_key, start, end, cache_path=cache_path) if use_cache else [(start, end)]
+    unsettled = {}
+    if gaps:
+        fetched = _live_fetch_outgoing(node_account, gaps, max_workers=max_workers)
+        if not use_cache:
+            return {day: tb for (day, _), (tb, _) in fetched.items()}
+        for g_start, g_end in gaps:
+            g_s, g_e = date_cls.fromisoformat(g_start), date_cls.fromisoformat(g_end)
+            store_end = min(g_e, settled_end)
+            if store_end > g_s:
+                subset = {key: val for key, val in fetched.items() if g_s <= key[0] < store_end}
+                cache_mod.store(cache_key, g_start, store_end.isoformat(), subset, cache_path=cache_path)
+            unsettled.update({key: val for key, val in fetched.items() if max(g_s, store_end) <= key[0] < g_e})
+
+    final = cache_mod.load(cache_key, start, end, cache_path=cache_path)
+    final.update(unsettled)
+    return {day: tb for (day, _), (tb, _) in final.items()}
+
+
 def default_date_range(days=365):
     end = datetime.now(timezone.utc).date()
     start = end - timedelta(days=days)
@@ -276,6 +344,19 @@ def summarize_by_category(totals):
     for (_, stream), (tb, _) in totals.items():
         out[CATEGORY[stream]] += tb
     return out
+
+
+def incoming_by_day(totals):
+    """Return {date: tinybars} - every credit, regardless of stream/category.
+
+    Every credit classify() ever sees lands in some stream (worst case
+    "other_credit"), so this is already everything incoming; no separate
+    fetch needed beyond what income_by_day already did.
+    """
+    out = defaultdict(int)
+    for (day, _), (tb, _) in totals.items():
+        out[day] += tb
+    return dict(out)
 
 
 def normalize_transaction_id(raw):

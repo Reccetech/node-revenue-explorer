@@ -177,10 +177,11 @@ How a live report fills in:
    far. Totals are only final once the scan completes, and the payouts found
    both ways are cross-checked automatically.
 
-Totals also show an approximate USD value at Hedera's on-chain HBAR/USD
-exchange rate (fetched from the same mirror node). This is an informational
-conversion at the current rate, not the value on the day each payment was
-received.
+USD values use Hedera's on-chain HBAR/USD exchange rate (fetched from the
+same mirror node). The "Totals by revenue type" USD column and the daily
+breakdown's "Avg HBAR Price" column use each day's own historical rate; the
+headline total and category tiles above them use the current rate. All are
+informational conversions, not a price quote or valuation.
 
 `python run.py --dashboard --node-account 0.0.3` opens the dashboard and
 runs that node straight away (add `--start`/`--end` to choose the range). The
@@ -243,14 +244,32 @@ two months).
 ## Output
 
 Every run writes a self-contained HTML file into `reports/` — no external
-CSS/JS, so it opens correctly even with no internet connection. The report
-shows the inputs used, a summary by category (fee revenue / network reward /
-staking reward / not node income / needs manual review), a day-by-day detail
-table, and any warnings the classifier raised.
+CSS/JS, so it opens correctly even with no internet connection. `--csv` adds
+the same data as a CSV file. Both show a **daily ledger**: for each day,
+net HBAR received (every credit minus every debit, with no fee/reward/
+staking split), that day's HBAR/USD price, the resulting daily income in
+USD, incoming/outgoing HBAR, and the account's balance at the end of that
+day - plus a Total row. This is deliberately the same shape a council
+member would otherwise build by hand every month in a spreadsheet.
 
-This tool classifies credits; it does not give accounting or tax advice.
-How each category should be treated in your financial statements is a
-question for your own accountants.
+The price is Hedera's own on-chain HBAR/USD exchange rate, valued **on the
+day each credit was received** (via the mirror node's historical
+`?timestamp=` lookup) - not the rate on the day you happen to run the
+report.
+
+This is a gross figure, not a fee/reward/staking breakdown: every credit
+counts, including ordinary transfers that have nothing to do with hosting
+a node. For the classified breakdown (fee revenue / network reward /
+staking reward / not node income / needs manual review) instead, use
+`--dashboard` or `--serve` - its date-range report has a **View** selector
+with both "Classified breakdown" and "Daily ledger (gross)", so you can
+switch between the two without re-running anything.
+
+This tool reports HBAR movements; it does not give accounting or tax
+advice. Whether this gross figure or the classified breakdown is the right
+basis for your financial statements is a question for your own
+accountants - different council members have been given different
+guidance on this.
 
 ## Running the tests
 

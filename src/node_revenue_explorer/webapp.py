@@ -21,7 +21,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from . import boundaries, html_report, mirror
-from .income import default_date_range, income_by_day, lookup_transaction, summarize_by_category
+from .income import default_date_range, income_by_day, lookup_transaction
+from .ledger import build_ledger
 
 DEFAULT_PORT = 8765
 
@@ -64,7 +65,7 @@ class Handler(BaseHTTPRequestHandler):
         cutover = boundaries.KNOWN_REGIME_B_CUTOVER
 
         totals, scanned = income_by_day(node_account, start, end, cutover, basis=basis)
-        category_totals = summarize_by_category(totals)
+        rows, total = build_ledger(node_account, start, end, totals)
         warnings = []
         if any(stream == "fees_and_rewards_combined" for (_, stream) in totals):
             warnings.append(
@@ -73,7 +74,7 @@ class Handler(BaseHTTPRequestHandler):
                 "and needs manual review."
             )
         return html_report.render_date_range_report(
-            node_account, start, end, basis, mirror.MIRROR, totals, category_totals, scanned, cutover, warnings,
+            node_account, start, end, basis, mirror.MIRROR, rows, total, scanned, cutover, warnings,
             form_defaults={"node": node_account, "start": start, "end": end, "basis": basis},
         )
 

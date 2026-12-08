@@ -36,6 +36,16 @@ CREATE TABLE IF NOT EXISTS coverage (
     start TEXT NOT NULL,
     end TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS daily_rate (
+    date TEXT NOT NULL PRIMARY KEY,
+    usd_per_hbar REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS daily_balance (
+    node TEXT NOT NULL,
+    date TEXT NOT NULL,
+    tinybars INTEGER NOT NULL,
+    PRIMARY KEY (node, date)
+);
 """
 
 
@@ -128,4 +138,61 @@ def store(node_account, start, end, totals, cache_path=DEFAULT_CACHE_PATH):
                 (node_account, day.isoformat(), stream, tinybars, count),
             )
         conn.execute("INSERT INTO coverage (node, start, end) VALUES (?, ?, ?)", (node_account, start, end))
+        conn.commit()
+
+
+def load_daily_rates(dates, cache_path=DEFAULT_CACHE_PATH):
+    """Return {date: usd_per_hbar} for whichever of `dates` are already cached.
+
+    Historical rates are node-independent (one table, not per-node) and,
+    once a day has settled, permanent - the rate the network used that day
+    never changes in hindsight.
+    """
+    if not dates:
+        return {}
+    placeholders = ",".join("?" * len(dates))
+    with closing(_connect(cache_path)) as conn:
+        rows = conn.execute(
+            f"SELECT date, usd_per_hbar FROM daily_rate WHERE date IN ({placeholders})",
+            [d.isoformat() for d in dates],
+        ).fetchall()
+    return {date_cls.fromisoformat(d): rate for d, rate in rows}
+
+
+def store_daily_rates(rates, cache_path=DEFAULT_CACHE_PATH):
+    """Persist {date: usd_per_hbar} for settled days only (caller's responsibility)."""
+    if not rates:
+        return
+    with closing(_connect(cache_path)) as conn:
+        for day, rate in rates.items():
+            conn.execute(
+                "INSERT OR REPLACE INTO daily_rate (date, usd_per_hbar) VALUES (?, ?)",
+                (day.isoformat(), rate),
+            )
+        conn.commit()
+
+
+def load_daily_balances(node_account, dates, cache_path=DEFAULT_CACHE_PATH):
+    """Return {date: tinybars} for whichever of `dates` are already cached for this node."""
+    if not dates:
+        return {}
+    placeholders = ",".join("?" * len(dates))
+    with closing(_connect(cache_path)) as conn:
+        rows = conn.execute(
+            f"SELECT date, tinybars FROM daily_balance WHERE node = ? AND date IN ({placeholders})",
+            [node_account] + [d.isoformat() for d in dates],
+        ).fetchall()
+    return {date_cls.fromisoformat(d): tb for d, tb in rows}
+
+
+def store_daily_balances(node_account, balances, cache_path=DEFAULT_CACHE_PATH):
+    """Persist {date: tinybars} end-of-day balances for settled days only (caller's responsibility)."""
+    if not balances:
+        return
+    with closing(_connect(cache_path)) as conn:
+        for day, tinybars in balances.items():
+            conn.execute(
+                "INSERT OR REPLACE INTO daily_balance (node, date, tinybars) VALUES (?, ?, ?)",
+                (node_account, day.isoformat(), tinybars),
+            )
         conn.commit()

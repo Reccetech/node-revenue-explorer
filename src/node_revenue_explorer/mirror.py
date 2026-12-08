@@ -127,6 +127,35 @@ def usd_per_hbar(raw, now_sec):
     return r["cent_equivalent"] / r["hbar_equivalent"] / 100
 
 
+def exchange_rate_at(timestamp_sec):
+    """Hedera's on-chain HBAR/USD rate as of a past moment (float USD/HBAR, or None).
+
+    Same endpoint as exchange_rate(), with ?timestamp= so a daily ledger can
+    value each day at the rate that applied that day, not at whatever rate
+    happens to be current when the report is generated.
+    """
+    try:
+        raw = api_get("/api/v1/network/exchangerate", {"timestamp": f"{timestamp_sec:.9f}"}, retries=2)
+    except Exception:  # noqa: BLE001 - optional enrichment, must not break a report
+        return None
+    return usd_per_hbar(raw, timestamp_sec)
+
+
+def balance_at(account_id, timestamp_sec):
+    """account_id's balance (tinybars) as of a past moment, or None if unavailable.
+
+    /api/v1/balances snaps to the nearest balance-file timestamp at or before
+    the one requested (periodic snapshots, not per-transaction), which is
+    exactly what a once-a-day ledger needs and cheap enough to ask for.
+    """
+    try:
+        data = api_get("/api/v1/balances", {"account.id": account_id, "timestamp": f"{timestamp_sec:.9f}"}, retries=2)
+    except Exception:  # noqa: BLE001 - optional enrichment, must not break a report
+        return None
+    rows = data.get("balances") or []
+    return rows[0]["balance"] if rows else None
+
+
 def ts_key(ts):
     sec, _, nanos = ts.partition(".")
     return int(sec), int(nanos or 0)
