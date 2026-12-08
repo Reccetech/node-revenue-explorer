@@ -38,16 +38,19 @@ class WebappHandlerTests(unittest.TestCase):
         self.assertIn('action="/report"', body)
         self.assertIn('action="/transaction"', body)
 
+    @patch("node_revenue_explorer.webapp.build_ledger")
     @patch("node_revenue_explorer.webapp.income_by_day")
-    def test_report_endpoint_renders_requested_node_and_prefills_form(self, mock_income_by_day):
+    def test_report_endpoint_renders_requested_node_and_prefills_form(self, mock_income_by_day, mock_build_ledger):
         from datetime import date
         mock_income_by_day.return_value = ({(date(2026, 1, 1), "node_fee_daily"): [1000, 1]}, 1)
+        mock_build_ledger.return_value = ([], {"incoming_tb": 0, "outgoing_tb": 0, "net_tb": 0, "income_usd": None})
 
         status, body = self._get(f"/report?node={NODE}&start=2026-01-01&end=2026-01-02")
 
         self.assertEqual(status, 200)
         mock_income_by_day.assert_called_once()
         self.assertEqual(mock_income_by_day.call_args[0][0], NODE)
+        mock_build_ledger.assert_called_once()
         self.assertIn(NODE, body)
         self.assertIn(f'value="{NODE}"', body)  # form is pre-filled for easy resubmission
 

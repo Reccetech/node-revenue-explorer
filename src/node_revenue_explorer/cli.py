@@ -23,7 +23,8 @@ from .classify import CATEGORY, TINYBARS_PER_HBAR
 from .csv_report import write_csv
 from .dashboard import gather_coverage, gather_embedded_rows, render_dashboard
 from .html_report import render_date_range_report, render_transaction_report
-from .income import default_date_range, income_by_day, lookup_transaction, summarize_by_category
+from .income import default_date_range, income_by_day, lookup_transaction
+from .ledger import build_ledger
 from .nodes import check_eligibility, node_directory
 
 REPORTS_DIR = PROJECT_ROOT / "reports"  # anchored, so running from another directory still works
@@ -59,17 +60,19 @@ def run_date_range(args):
     start = args.start or default_date_range()[0]
     end = args.end or default_date_range()[1]
     cutover = _resolve_cutover(args)
+    # The cache only holds the canonical view; a custom cutover always fetches live.
+    use_cache = cutover == boundaries.KNOWN_REGIME_B_CUTOVER
 
     totals, scanned = income_by_day(
         args.node_account, start, end, cutover,
         basis=args.basis, split_rewards=args.split_rewards, earned_window_h=args.earned_window_hours,
-        max_workers=args.max_workers, show_progress=not args.no_progress,
-        # The cache only holds the canonical view; a custom cutover always fetches live.
-        use_cache=cutover == boundaries.KNOWN_REGIME_B_CUTOVER,
+        max_workers=args.max_workers, show_progress=not args.no_progress, use_cache=use_cache,
     )
-    category_totals = summarize_by_category(totals)
-    usd_rate = mirror.exchange_rate()
-    _print_summary(args.node_account, start, end, category_totals, usd_rate)
+    rows, total = build_ledger(
+        args.node_account, start, end, totals,
+        max_workers=args.max_workers, use_cache=use_cache,
+    )
+    _print_summary(args.node_account, start, end, total)
 
     warnings = []
     if any(stream == "fees_and_rewards_combined" for (_, stream) in totals):
@@ -81,28 +84,25 @@ def run_date_range(args):
 
     html_text = render_date_range_report(
         args.node_account, start, end, args.basis, mirror.MIRROR,
-        totals, category_totals, scanned, cutover, warnings, usd_rate=usd_rate,
+        rows, total, scanned, cutover, warnings,
     )
     filename = f"{_safe_filename(args.node_account)}_{start}_{end}.html"
     _write_and_open(html_text, filename, args.no_open)
 
     if args.csv:
-        write_csv(totals, args.csv)
+        write_csv(rows, total, args.csv)
         mirror.log(f"Wrote {args.csv}")
 
 
-def _print_summary(node_account, start, end, category_totals, usd_rate):
-    def fmt(tb):
-        hbar = f"{tb / TINYBARS_PER_HBAR:,.2f} HBAR"
-        return f"{hbar} (~${tb / TINYBARS_PER_HBAR * usd_rate['usd_per_hbar']:,.2f})" if usd_rate else hbar
-
-    fee = category_totals.get("fee_revenue", 0)
-    reward = category_totals.get("network_reward", 0)
-    print(f"{node_account} {start} to {end} (end exclusive): node income {fmt(fee + reward)}")
-    print(f"  fee revenue {fmt(fee)}; network reward {fmt(reward)}; "
-          f"staking reward {fmt(category_totals.get('staking_reward', 0))}")
-    if usd_rate:
-        print(f"  USD at Hedera's on-chain exchange rate, ${usd_rate['usd_per_hbar']:.5f}/HBAR as of {usd_rate['as_of']}")
+def _print_summary(node_account, start, end, total):
+    net_hbar = total["net_tb"] / TINYBARS_PER_HBAR
+    line = f"{node_account} {start} to {end} (end exclusive): net HBAR received {net_hbar:,.2f} HBAR"
+    if total["income_usd"] is not None:
+        line += f" (~${total['income_usd']:,.2f})"
+    print(line)
+    print(f"  incoming {total['incoming_tb'] / TINYBARS_PER_HBAR:,.2f} HBAR; "
+          f"outgoing {total['outgoing_tb'] / TINYBARS_PER_HBAR:,.2f} HBAR")
+    print("  gross figure, no fee/reward/staking split; USD valued day-by-day at Hedera's on-chain exchange rate")
 
 
 def run_dashboard(args):

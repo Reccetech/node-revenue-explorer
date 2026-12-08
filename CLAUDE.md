@@ -82,6 +82,35 @@ API key, no signing, read-only.
   was found and fixed. Live-benchmarked: zero errors up to 75 concurrent
   connections against the public mirror node; diminishing returns past
   ~20-30, which is why that's the default rather than something higher.
+- **The CLI/HTML report/CSV export (`ledger.py`, `render_date_range_report`,
+  `csv_report.py`) is a gross daily ledger, not the classified fee/reward/
+  staking breakdown** - net HBAR, day-by-day HBAR/USD price, daily income,
+  incoming/outgoing, and balance, with no classification at all. This was a
+  deliberate choice (some council members' accounting guidance doesn't want
+  the breakdown at all - see a real member's monthly spreadsheet this was
+  modeled on). The dashboard (`--dashboard`/`--serve`) is the one place both
+  views coexist, behind a "View" selector (classified vs. daily ledger) so a
+  council member can check either without re-running the report; don't
+  collapse that choice down to one view, and don't add classification to
+  the CLI/HTML/CSV path without being asked.
+- `dashboard.py`'s daily ledger view has its own hand-ported debit scan
+  (`fetchOutgoing`), historical exchange-rate lookup (`fetchDailyRates`),
+  and historical balance lookup (`fetchDailyBalances`) - mirroring
+  `income.py`'s `outgoing_by_day` and `mirror.py`'s `exchange_rate_at`/
+  `balance_at` respectively, the same hand-sync obligation as `classify()`
+  above. If you change any of those three Python functions, port the change
+  into the matching JS function and verify it (a throwaway Node script
+  comparing against the Python output for the same node/day, same as this
+  feature was originally verified - don't commit the script).
+- `cache.py`'s `daily_rate` (HBAR/USD price) and `daily_balance` (account
+  balance) tables are node-independent/per-node single facts, not additive
+  totals like `records` - once a day has settled, a historical rate or
+  balance never changes, so they're cached forever once written.
+  `income.outgoing_by_day`'s debit totals reuse the *same* `records`/
+  `coverage` tables as credits, under a synthetic node key
+  (`"debit:<account>"`) - this avoids a schema change but means any new code
+  touching `cache.store`/`cache.load` by real node account must not assume
+  every row it sees is a credit.
 - **Don't reintroduce a pre-built/bundled data snapshot.** This was tried
   (a git-committed, periodically-regenerated pre-aggregated CSV) and
   deliberately removed once live-fetch concurrency tuning made it

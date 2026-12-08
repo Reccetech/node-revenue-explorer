@@ -61,6 +61,16 @@ class SummarizeByCategoryTests(unittest.TestCase):
         self.assertEqual(result["staking_reward"], 10)
 
 
+class IncomingByDayTests(unittest.TestCase):
+    def test_sums_every_stream_regardless_of_category(self):
+        totals = {
+            (date(2026, 1, 1), "node_fee_daily"): [100, 2],
+            (date(2026, 1, 1), "other_credit"): [5, 1],
+            (date(2026, 1, 2), "reward_0.0.801"): [9000, 1],
+        }
+        self.assertEqual(income.incoming_by_day(totals), {date(2026, 1, 1): 105, date(2026, 1, 2): 9000})
+
+
 class FakeMirror:
     """Serves /api/v1/transactions for one node from an in-memory list, honouring
     the same timestamp filters and links.next cursor shape as the real mirror
@@ -111,6 +121,16 @@ def _credit(ts, amount=1000, payer=FEE_COLLECTION):
     }
 
 
+def _debit(ts, amount=1000, payee="0.0.999"):
+    return {
+        "consensus_timestamp": ts,
+        "name": "CRYPTOTRANSFER",
+        "node": None,
+        "transfers": [{"account": NODE, "amount": -amount}, {"account": payee, "amount": amount}],
+        "staking_reward_transfers": [],
+    }
+
+
 class LiveFetchTests(unittest.TestCase):
     def test_windowed_scan_matches_a_single_cursor_exactly(self):
         # A dense burst inside one hour forces the first window to split; every
@@ -143,6 +163,71 @@ class LiveFetchTests(unittest.TestCase):
             (date(2026, 3, 1), "node_fee_daily"): [200, 1],
             (date(2026, 3, 2), "node_fee_daily"): [300, 1],
         })
+
+
+class LiveFetchOutgoingTests(unittest.TestCase):
+    def test_sums_debits_per_day_ignoring_credits(self):
+        base = income.date_to_epoch("2026-03-01")
+        txs = [
+            _debit(f"{base + 10}.0", amount=500),
+            _debit(f"{base + 20}.0", amount=250),
+            _credit(f"{base + 30}.0", amount=9999),  # a credit must not count as outgoing
+            _debit(f"{base + 86400 + 10}.0", amount=100),
+        ]
+        with patch.object(income, "api_get", FakeMirror(txs)):
+            totals = income._live_fetch_outgoing(NODE, [("2026-03-01", "2026-03-03")], max_workers=4)
+        self.assertEqual(totals, {
+            (date(2026, 3, 1), "outgoing"): [750, 2],
+            (date(2026, 3, 2), "outgoing"): [100, 1],
+        })
+
+    def test_restricts_to_the_requested_ranges(self):
+        base = income.date_to_epoch("2026-03-01")
+        txs = [_debit(f"{base + 10}.0", amount=500), _debit(f"{base + 86400 + 10}.0", amount=100)]
+        with patch.object(income, "api_get", FakeMirror(txs)):
+            totals = income._live_fetch_outgoing(NODE, [("2026-03-01", "2026-03-02")], max_workers=4)
+        self.assertEqual(totals, {(date(2026, 3, 1), "outgoing"): [500, 1]})
+
+
+class OutgoingByDayCacheTests(unittest.TestCase):
+    """outgoing_by_day's cache/live-fetch orchestration, mirroring
+    income_by_day's own cache-policy tests but for debits."""
+
+    @patch("node_revenue_explorer.income._live_fetch_outgoing")
+    @patch("node_revenue_explorer.income.cache_mod")
+    def test_cache_fully_covering_the_request_skips_live_fetch(self, mock_cache, mock_live_fetch):
+        mock_cache.missing_ranges.return_value = []
+        mock_cache.load.return_value = {(date(2026, 1, 1), "outgoing"): [100, 1]}
+
+        result = income.outgoing_by_day(NODE, "2026-01-01", "2026-01-02")
+
+        mock_live_fetch.assert_not_called()
+        self.assertEqual(mock_cache.missing_ranges.call_args[0][0], "debit:" + NODE)
+        self.assertEqual(result, {date(2026, 1, 1): 100})
+
+    @patch("node_revenue_explorer.income._live_fetch_outgoing")
+    def test_gap_is_fetched_and_cached_under_a_synthetic_node_key_not_colliding_with_credits(self, mock_live_fetch):
+        mock_live_fetch.return_value = {(date(2026, 1, 1), "outgoing"): [100, 1]}
+        with TemporaryDirectory() as d:
+            cache_path = Path(d) / "c.sqlite"
+            income.outgoing_by_day(NODE, "2026-01-01", "2026-01-02", cache_path=cache_path)
+            # The credit cache for this node sees no coverage at all from a debit fetch.
+            self.assertEqual(income.cache_mod.covered_ranges(NODE, cache_path), [])
+            self.assertEqual(
+                income.cache_mod.covered_ranges("debit:" + NODE, cache_path),
+                [(date(2026, 1, 1), date(2026, 1, 2))],
+            )
+
+    @patch("node_revenue_explorer.income._live_fetch_outgoing")
+    def test_unsettled_day_is_returned_but_not_cached(self, mock_live_fetch):
+        today = income.datetime.now(income.timezone.utc).date()
+        mock_live_fetch.return_value = {(today, "outgoing"): [50, 1]}
+        with TemporaryDirectory() as d:
+            cache_path = Path(d) / "c.sqlite"
+            result = income.outgoing_by_day(NODE, today.isoformat(), (today + income.timedelta(days=1)).isoformat(),
+                                             cache_path=cache_path)
+            self.assertEqual(result, {today: 50})
+            self.assertEqual(income.cache_mod.covered_ranges("debit:" + NODE, cache_path), [])
 
 
 class IncomeByDayCachePolicyTests(unittest.TestCase):

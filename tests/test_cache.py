@@ -57,5 +57,31 @@ class StoreAndLoadTests(unittest.TestCase):
             self.assertEqual(loaded, {(date(2026, 11, 1), "node_fee_daily"): [2000, 2]})
 
 
+class DailyRateTests(unittest.TestCase):
+    def test_round_trips_and_is_node_independent(self):
+        with TemporaryDirectory() as d:
+            cache_path = Path(d) / "c.sqlite"
+            cache.store_daily_rates({date(2026, 11, 1): 0.0717, date(2026, 11, 2): 0.0696}, cache_path=cache_path)
+
+            loaded = cache.load_daily_rates([date(2026, 11, 1), date(2026, 11, 2), date(2026, 11, 3)], cache_path=cache_path)
+            self.assertEqual(loaded, {date(2026, 11, 1): 0.0717, date(2026, 11, 2): 0.0696})
+
+    def test_empty_dates_list_short_circuits(self):
+        with TemporaryDirectory() as d:
+            cache_path = Path(d) / "c.sqlite"
+            self.assertEqual(cache.load_daily_rates([], cache_path=cache_path), {})
+
+
+class DailyBalanceTests(unittest.TestCase):
+    def test_round_trips_per_node(self):
+        with TemporaryDirectory() as d:
+            cache_path = Path(d) / "c.sqlite"
+            cache.store_daily_balances(NODE, {date(2026, 11, 1): 70_379_857_831_630}, cache_path=cache_path)
+            cache.store_daily_balances("0.0.4", {date(2026, 11, 1): 99_999}, cache_path=cache_path)
+
+            loaded = cache.load_daily_balances(NODE, [date(2026, 11, 1)], cache_path=cache_path)
+            self.assertEqual(loaded, {date(2026, 11, 1): 70_379_857_831_630})
+
+
 if __name__ == "__main__":
     unittest.main()

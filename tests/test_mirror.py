@@ -68,6 +68,38 @@ class ExchangeRateTests(unittest.TestCase):
     def test_exchange_rate_never_raises(self, _api_get):
         self.assertIsNone(mirror.exchange_rate())
 
+    @patch("node_revenue_explorer.mirror.api_get")
+    def test_exchange_rate_at_passes_the_timestamp_through(self, mock_api_get):
+        mock_api_get.return_value = self.RAW
+        rate = mirror.exchange_rate_at(1500)
+        self.assertAlmostEqual(rate, 0.0506770, places=6)
+        mock_api_get.assert_called_once_with(
+            "/api/v1/network/exchangerate", {"timestamp": "1500.000000000"}, retries=2,
+        )
+
+    @patch("node_revenue_explorer.mirror.api_get", side_effect=RuntimeError("down"))
+    def test_exchange_rate_at_never_raises(self, _api_get):
+        self.assertIsNone(mirror.exchange_rate_at(1500))
+
+
+class BalanceAtTests(unittest.TestCase):
+    @patch("node_revenue_explorer.mirror.api_get")
+    def test_returns_the_first_balance_row(self, mock_api_get):
+        mock_api_get.return_value = {"balances": [{"account": "0.0.3", "balance": 12345}]}
+        self.assertEqual(mirror.balance_at("0.0.3", 1500), 12345)
+        mock_api_get.assert_called_once_with(
+            "/api/v1/balances", {"account.id": "0.0.3", "timestamp": "1500.000000000"}, retries=2,
+        )
+
+    @patch("node_revenue_explorer.mirror.api_get")
+    def test_returns_none_when_no_balance_row(self, mock_api_get):
+        mock_api_get.return_value = {"balances": []}
+        self.assertIsNone(mirror.balance_at("0.0.3", 1500))
+
+    @patch("node_revenue_explorer.mirror.api_get", side_effect=RuntimeError("down"))
+    def test_balance_at_never_raises(self, _api_get):
+        self.assertIsNone(mirror.balance_at("0.0.3", 1500))
+
 
 if __name__ == "__main__":
     unittest.main()
