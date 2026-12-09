@@ -127,15 +127,17 @@ def usd_per_hbar(raw, now_sec):
     return r["cent_equivalent"] / r["hbar_equivalent"] / 100
 
 
-def exchange_rate_at(timestamp_sec):
+def exchange_rate_at(timestamp_sec, retries=2):
     """Hedera's on-chain HBAR/USD rate as of a past moment (float USD/HBAR, or None).
 
     Same endpoint as exchange_rate(), with ?timestamp= so a daily ledger can
     value each day at the rate that applied that day, not at whatever rate
-    happens to be current when the report is generated.
+    happens to be current when the report is generated. The ledger passes the
+    full retry count: with only 2 tries, a busy run that had the mirror node
+    rate-limiting (HTTP 429) left whole days without a price.
     """
     try:
-        raw = api_get("/api/v1/network/exchangerate", {"timestamp": f"{timestamp_sec:.9f}"}, retries=2)
+        raw = api_get("/api/v1/network/exchangerate", {"timestamp": f"{timestamp_sec:.9f}"}, retries=retries)
     except Exception:  # noqa: BLE001 - optional enrichment, must not break a report
         return None
     return usd_per_hbar(raw, timestamp_sec)
@@ -154,6 +156,43 @@ def balance_at(account_id, timestamp_sec):
         return None
     rows = data.get("balances") or []
     return rows[0]["balance"] if rows else None
+
+
+def balance_at_close(account_id, end_sec):
+    """account_id's exact balance (tinybars) just before end_sec (an integer
+    epoch second, e.g. the next UTC midnight), including every transaction up
+    to and including end_sec - 1 second + 999,999,999 nanos.
+
+    /api/v1/balances only snaps to the most recent periodic snapshot (seen
+    live: anywhere from seconds to minutes before the requested moment), so
+    this adds every transfer between that snapshot and the close. Exact to
+    the tinybar - checked live against a full credit+debit scan of a day -
+    which is what lets the daily ledger derive a day's incoming HBAR from two
+    balances instead of downloading every query payment (millions a year for
+    a busy node). Raises RuntimeError if the mirror node can't be reached;
+    an account with no balance row yet (not created) counts as 0.
+    """
+    close = f"{end_sec - 1}.999999999"
+    data = api_get("/api/v1/balances", {"account.id": account_id, "timestamp": close})
+    rows = data.get("balances") or []
+    if not rows:
+        return 0
+    balance = rows[0]["balance"]
+    snapshot = data.get("timestamp")
+    if not snapshot:
+        return balance
+    params = [
+        ("account.id", account_id),
+        ("timestamp", f"gt:{snapshot}"),
+        ("timestamp", f"lte:{close}"),
+        ("order", "asc"),
+        ("limit", 100),
+    ]
+    for tx in paginate("/api/v1/transactions", params, "transactions", on_page=lambda _n: None):
+        for t in tx.get("transfers") or []:
+            if t.get("account") == account_id:
+                balance += t["amount"]
+    return balance
 
 
 def ts_key(ts):

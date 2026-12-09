@@ -23,8 +23,8 @@ from .classify import CATEGORY, TINYBARS_PER_HBAR
 from .csv_report import write_csv
 from .dashboard import gather_coverage, gather_embedded_rows, render_dashboard
 from .html_report import render_date_range_report, render_transaction_report
-from .income import default_date_range, income_by_day, lookup_transaction
-from .ledger import build_ledger
+from .income import default_date_range, lookup_transaction
+from .ledger import build_ledger, ledger_warnings
 from .nodes import check_eligibility, node_directory
 
 REPORTS_DIR = PROJECT_ROOT / "reports"  # anchored, so running from another directory still works
@@ -59,32 +59,14 @@ def _resolve_cutover(args):
 def run_date_range(args):
     start = args.start or default_date_range()[0]
     end = args.end or default_date_range()[1]
-    cutover = _resolve_cutover(args)
-    # The cache only holds the canonical view; a custom cutover always fetches live.
-    use_cache = cutover == boundaries.KNOWN_REGIME_B_CUTOVER
 
-    totals, scanned = income_by_day(
-        args.node_account, start, end, cutover,
-        basis=args.basis, split_rewards=args.split_rewards, earned_window_h=args.earned_window_hours,
-        max_workers=args.max_workers, show_progress=not args.no_progress, use_cache=use_cache,
-    )
-    rows, total = build_ledger(
-        args.node_account, start, end, totals,
-        max_workers=args.max_workers, use_cache=use_cache,
-    )
+    # Gross ledger only: no classification, so no cutover and no per-credit
+    # scan (see ledger.py for how incoming is derived from balances instead).
+    rows, total = build_ledger(args.node_account, start, end, max_workers=args.max_workers)
     _print_summary(args.node_account, start, end, total)
 
-    warnings = []
-    if any(stream == "fees_and_rewards_combined" for (_, stream) in totals):
-        warnings.append(
-            "Some credits debited both 0.0.802 and 0.0.801 in the same transaction "
-            "(fees_and_rewards_combined). This is not expected under the current design "
-            "and needs manual review."
-        )
-
     html_text = render_date_range_report(
-        args.node_account, start, end, args.basis, mirror.MIRROR,
-        rows, total, scanned, cutover, warnings,
+        args.node_account, start, end, mirror.MIRROR, rows, total, ledger_warnings(total),
     )
     filename = f"{_safe_filename(args.node_account)}_{start}_{end}.html"
     _write_and_open(html_text, filename, args.no_open)
@@ -161,10 +143,10 @@ def build_parser():
     p.add_argument("--no-open", action="store_true", help="do not open the HTML report in a browser")
     p.add_argument(
         "--basis", choices=["paid", "earned"], default="paid",
-        help="date period payouts by payment day (paid) or by the period they cover (earned)",
+        help="ignored: the daily ledger report is gross, with no payout classification (kept so older commands still run)",
     )
-    p.add_argument("--earned-window-hours", type=int, default=1)
-    p.add_argument("--split-rewards", action="store_true", help="estimate consensus vs. block node reward split")
+    p.add_argument("--earned-window-hours", type=int, default=1, help="ignored (see --basis)")
+    p.add_argument("--split-rewards", action="store_true", help="ignored (see --basis)")
     p.add_argument("--cutover-timestamp", help="override the regime B start (seconds.nanos)")
     p.add_argument(
         "--live-cutover", action="store_true",
@@ -181,7 +163,7 @@ def build_parser():
     )
     p.add_argument(
         "--no-progress", action="store_true",
-        help="suppress the progress bar for live fetches",
+        help="ignored: the daily ledger no longer runs a long credit scan, so it has no progress bar",
     )
     p.add_argument("--check-eligibility", action="store_true")
     p.add_argument("--resolve-boundaries", action="store_true")

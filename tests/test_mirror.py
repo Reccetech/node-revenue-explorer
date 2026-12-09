@@ -101,5 +101,39 @@ class BalanceAtTests(unittest.TestCase):
         self.assertIsNone(mirror.balance_at("0.0.3", 1500))
 
 
+class BalanceAtCloseTests(unittest.TestCase):
+    @patch("node_revenue_explorer.mirror.paginate")
+    @patch("node_revenue_explorer.mirror.api_get")
+    def test_adds_transfers_between_the_snapshot_and_the_close(self, mock_api_get, mock_paginate):
+        mock_api_get.return_value = {
+            "timestamp": "1400.000000001",
+            "balances": [{"account": "0.0.3", "balance": 1000}],
+        }
+        mock_paginate.return_value = iter([
+            {"transfers": [{"account": "0.0.3", "amount": 50}, {"account": "0.0.98", "amount": -50}]},
+            {"transfers": [{"account": "0.0.3", "amount": -20}, {"account": "0.0.3", "amount": 5}]},
+        ])
+
+        self.assertEqual(mirror.balance_at_close("0.0.3", 1500), 1035)
+
+        mock_api_get.assert_called_once_with(
+            "/api/v1/balances", {"account.id": "0.0.3", "timestamp": "1499.999999999"},
+        )
+        params = mock_paginate.call_args[0][1]
+        self.assertIn(("timestamp", "gt:1400.000000001"), params)
+        self.assertIn(("timestamp", "lte:1499.999999999"), params)
+
+    @patch("node_revenue_explorer.mirror.api_get")
+    def test_no_balance_row_means_zero(self, mock_api_get):
+        mock_api_get.return_value = {"timestamp": None, "balances": []}
+        self.assertEqual(mirror.balance_at_close("0.0.3", 1500), 0)
+
+    @patch("node_revenue_explorer.mirror.api_get", side_effect=RuntimeError("down"))
+    def test_raises_when_the_mirror_node_is_unreachable(self, _api_get):
+        # Unlike balance_at, a silent None here would become a wrong or blank ledger row.
+        with self.assertRaises(RuntimeError):
+            mirror.balance_at_close("0.0.3", 1500)
+
+
 if __name__ == "__main__":
     unittest.main()
