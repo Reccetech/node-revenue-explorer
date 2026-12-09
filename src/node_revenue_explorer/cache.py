@@ -40,7 +40,11 @@ CREATE TABLE IF NOT EXISTS daily_rate (
     date TEXT NOT NULL PRIMARY KEY,
     usd_per_hbar REAL NOT NULL
 );
-CREATE TABLE IF NOT EXISTS daily_balance (
+-- Exact day-close balances (mirror.balance_at_close). Earlier versions kept
+-- snapshot-time balances in a `daily_balance` table, a few minutes stale -
+-- too imprecise now that the ledger derives incoming HBAR from balance
+-- changes, so those rows are simply ignored rather than migrated.
+CREATE TABLE IF NOT EXISTS daily_close_balance (
     node TEXT NOT NULL,
     date TEXT NOT NULL,
     tinybars INTEGER NOT NULL,
@@ -179,7 +183,7 @@ def load_daily_balances(node_account, dates, cache_path=DEFAULT_CACHE_PATH):
     placeholders = ",".join("?" * len(dates))
     with closing(_connect(cache_path)) as conn:
         rows = conn.execute(
-            f"SELECT date, tinybars FROM daily_balance WHERE node = ? AND date IN ({placeholders})",
+            f"SELECT date, tinybars FROM daily_close_balance WHERE node = ? AND date IN ({placeholders})",
             [node_account] + [d.isoformat() for d in dates],
         ).fetchall()
     return {date_cls.fromisoformat(d): tb for d, tb in rows}
@@ -192,7 +196,7 @@ def store_daily_balances(node_account, balances, cache_path=DEFAULT_CACHE_PATH):
     with closing(_connect(cache_path)) as conn:
         for day, tinybars in balances.items():
             conn.execute(
-                "INSERT OR REPLACE INTO daily_balance (node, date, tinybars) VALUES (?, ?, ?)",
+                "INSERT OR REPLACE INTO daily_close_balance (node, date, tinybars) VALUES (?, ?, ?)",
                 (node_account, day.isoformat(), tinybars),
             )
         conn.commit()

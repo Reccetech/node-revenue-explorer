@@ -11,9 +11,11 @@ hues are assigned in a fixed order and never reused for status; mixed_review
 "warning" color plus an icon, not a 5th categorical hue.
 """
 import html
+import json
 from datetime import datetime, timezone
 
 from .classify import CATEGORY, STREAM_LABELS, TINYBARS_PER_HBAR
+from .csv_report import ledger_csv_text, ledger_tsv_text
 from .mirror import MIRROR
 
 DISCLAIMER = (
@@ -176,6 +178,14 @@ fieldset button {
   background: var(--cat-fee); color: #ffffff; font-weight: 600; font-size: 0.9rem;
 }
 fieldset button:hover { filter: brightness(1.08); }
+button.primary { padding: 0.45rem 1.1rem; cursor: pointer; border: none; border-radius: 999px;
+  background: var(--cat-fee); color: #ffffff; font-weight: 600; font-size: 0.9rem; }
+button.primary:hover { filter: brightness(1.08); }
+.export-bar { display: flex; align-items: center; gap: 0.6rem; margin-top: 0.75rem; }
+.export-status { font-size: 0.85rem; color: var(--text-secondary); }
+table.ledger { width: auto; }
+table.ledger th, table.ledger td { white-space: nowrap; }
+table.ledger th.num, table.ledger td.num { padding-left: 2rem; }
 
 details.category-help { margin: 1.25rem 0; border: 1px solid var(--border); background: var(--surface-1);
   border-radius: 10px; padding: 0.7rem 1.1rem; }
@@ -254,25 +264,19 @@ can't confidently classify. This is a classification aid, not accounting or tax 
 """
 
 
-def _forms_html(node="", start="", end="", basis="paid", tx=""):
+def _forms_html(node="", start="", end="", tx=""):
     """Input forms for the local web server (webapp.py). Plain HTML GET forms -
     no JS, no fetch/CORS concerns, since the page is served from http://127.0.0.1
     rather than opened as a file:// static page (see PRD section 4/5.8)."""
-    paid_sel = "selected" if basis == "paid" else ""
-    earned_sel = "selected" if basis == "earned" else ""
     return f"""
 <div class="forms">
 <form method="get" action="/report">
 <fieldset>
 <legend>Date range report</legend>
-<p class="field-help">See a node's revenue broken down by source (fees, network reward, staking reward, etc.) over any date range.</p>
+<p class="field-help">See a node account's daily ledger - net HBAR, that day's HBAR/USD price, incoming, outgoing and balance - over any date range.</p>
 <label>Node account<br><input type="text" name="node" value="{_e(node)}" placeholder="0.0.3" required></label>
 <label>Start (UTC, inclusive)<br><input type="date" name="start" value="{_e(start)}"></label>
 <label>End (UTC, exclusive)<br><input type="date" name="end" value="{_e(end)}"></label>
-<label>Basis<br><select name="basis">
-<option value="paid" {paid_sel}>Paid (calendar day of payout)</option>
-<option value="earned" {earned_sel}>Earned (period the payout covers)</option>
-</select></label>
 <button type="submit">Run report</button>
 </fieldset>
 </form>
@@ -337,53 +341,128 @@ def _what_this_means_html(results):
 def _ledger_hero_html(total):
     usd_html = ""
     if total["income_usd"] is not None:
-        usd_html = f'<div class="hero-usd">&asymp; ${total["income_usd"]:,.2f} USD</div>'
+        usd = total["income_usd"]
+        usd_html = f'<div class="hero-usd">&asymp; {"-" if usd < 0 else ""}${abs(usd):,.2f} USD</div>'
     return (
         '<div class="hero"><div class="hero-label">Total net HBAR received</div>'
         f'<div class="hero-value">{_hbar(total["net_tb"])} HBAR</div>{usd_html}'
-        '<div class="rate-note">Every credit minus every debit for this account, with no fee/reward/staking '
-        'split. Valued day by day at Hedera&rsquo;s on-chain HBAR/USD exchange rate as of each day&rsquo;s close '
-        '- not today&rsquo;s rate. This is a gross figure, not just node income; see the daily detail below for '
-        'incoming/outgoing and the account balance.</div></div>'
+        '<div class="rate-note">The change in this account&rsquo;s balance from close to close, with no '
+        'fee/reward/staking split. Valued day by day at Hedera&rsquo;s on-chain HBAR/USD exchange rate as of '
+        'each day&rsquo;s close - not today&rsquo;s rate. This is a gross figure, not just node income; see the '
+        'daily detail below for incoming/outgoing and the account balance.</div></div>'
     )
+
+
+# Ledger table cells are bare numbers - units are in the headers - so a
+# copy-paste into a spreadsheet gives numbers, not text. A missing value is
+# an empty cell (with a warning above the table), never a dash.
+_LEDGER_HEADERS_HTML = (
+    '<tr><th>Date (UTC)</th><th class="num">Net (HBAR)</th><th class="num">HBAR Price (USD)</th>'
+    '<th class="num">Daily Income (USD)</th><th class="num">Incoming (HBAR)</th>'
+    '<th class="num">Outgoing (HBAR)</th><th class="num">Balance (HBAR)</th></tr>'
+)
+
+
+def _num(value, digits):
+    # No thousands separators either: "1,047.7" pastes as text in locales
+    # that use "," as the decimal mark.
+    return f"{value:.{digits}f}" if value is not None else ""
+
+
+def _hbar_cell(tinybars):
+    return _num(tinybars / TINYBARS_PER_HBAR, 8) if tinybars is not None else ""
 
 
 def _ledger_row_html(r):
-    price = f'${r["usd_per_hbar"]:.5f}' if r["usd_per_hbar"] is not None else "&mdash;"
-    income = f'${r["income_usd"]:,.2f}' if r["income_usd"] is not None else "&mdash;"
-    balance = f'{_hbar(r["balance_tb"])} HBAR' if r["balance_tb"] is not None else "&mdash;"
     return (
         f'<tr><td>{_e(r["date"].isoformat())}</td>'
-        f'<td class="num">{_hbar(r["net_tb"])} HBAR</td>'
-        f'<td class="num">{price}</td>'
-        f'<td class="num">{income}</td>'
-        f'<td class="num">{_hbar(r["incoming_tb"])} HBAR</td>'
-        f'<td class="num">{_hbar(r["outgoing_tb"])} HBAR</td>'
-        f'<td class="num">{balance}</td></tr>'
+        f'<td class="num">{_hbar_cell(r["net_tb"])}</td>'
+        f'<td class="num">{_num(r["usd_per_hbar"], 5)}</td>'
+        f'<td class="num">{_num(r["income_usd"], 2)}</td>'
+        f'<td class="num">{_hbar_cell(r["incoming_tb"])}</td>'
+        f'<td class="num">{_hbar_cell(r["outgoing_tb"])}</td>'
+        f'<td class="num">{_hbar_cell(r["balance_tb"])}</td></tr>'
     )
 
 
-def _ledger_table_html(rows, total):
+def _ledger_export_json(node_account, start, end, rows, total):
+    """CSV + tab-separated copies of the table for the export buttons, as a
+    JSON blob safe to embed in a <script> tag."""
+    payload = {
+        "csv": ledger_csv_text(rows, total),
+        "tsv": ledger_tsv_text(rows, total),
+        "filename": f"{node_account}_{start}_{end}_ledger.csv",
+    }
+    return json.dumps(payload).replace("</", "<\\/")
+
+
+LEDGER_EXPORT_JS = """
+(function () {
+  var data = JSON.parse(document.getElementById("ledger-export").textContent);
+  var status = document.getElementById("ledger-export-status");
+  function say(msg) { status.textContent = msg; }
+  document.getElementById("ledger-csv-btn").addEventListener("click", function () {
+    var blob = new Blob([data.csv], { type: "text/csv;charset=utf-8" });
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = data.filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+    say("Saved " + data.filename);
+  });
+  document.getElementById("ledger-copy-btn").addEventListener("click", function () {
+    function fallback() {
+      var ta = document.createElement("textarea");
+      ta.value = data.tsv;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = false;
+      try { ok = document.execCommand("copy"); } catch (e) {}
+      ta.remove();
+      say(ok ? "Copied - paste into a spreadsheet" : "Couldn't copy - use Download CSV instead");
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(data.tsv).then(function () {
+        say("Copied - paste into a spreadsheet");
+      }, fallback);
+    } else {
+      fallback();
+    }
+  });
+})();
+"""
+
+
+def _ledger_table_html(node_account, start, end, rows, total):
     body_rows = "".join(_ledger_row_html(r) for r in rows)
-    total_income = f'${total["income_usd"]:,.2f}' if total["income_usd"] is not None else "&mdash;"
     total_row = (
         f'<tr class="total-row"><td>Total</td>'
-        f'<td class="num">{_hbar(total["net_tb"])} HBAR</td>'
+        f'<td class="num">{_hbar_cell(total["net_tb"])}</td>'
         f'<td class="num"></td>'
-        f'<td class="num">{total_income}</td>'
-        f'<td class="num">{_hbar(total["incoming_tb"])} HBAR</td>'
-        f'<td class="num">{_hbar(total["outgoing_tb"])} HBAR</td>'
+        f'<td class="num">{_num(total["income_usd"], 2)}</td>'
+        f'<td class="num">{_hbar_cell(total["incoming_tb"])}</td>'
+        f'<td class="num">{_hbar_cell(total["outgoing_tb"])}</td>'
         f'<td class="num"></td></tr>'
     )
+    export_json = _ledger_export_json(node_account, start, end, rows, total)
     return f"""
 <h2>Daily ledger</h2>
-<table>
-<tr><th>Date (UTC)</th><th class="num">Net HBAR</th><th class="num">HBAR Price</th>
-<th class="num">Daily Income</th><th class="num">Incoming</th><th class="num">Outgoing</th>
-<th class="num">Balance</th></tr>
+<div class="export-bar">
+<button type="button" class="primary" id="ledger-copy-btn">Copy table</button>
+<button type="button" class="primary" id="ledger-csv-btn">Download CSV</button>
+<span class="export-status" id="ledger-export-status" role="status"></span>
+</div>
+<table class="ledger">
+{_LEDGER_HEADERS_HTML}
 {body_rows}
 {total_row}
 </table>
+<script type="application/json" id="ledger-export">{export_json}</script>
+<script>{LEDGER_EXPORT_JS}</script>
 """
 
 
@@ -419,25 +498,19 @@ def _warnings_html(warnings):
     return f"<h2>Warnings</h2>\n{items}"
 
 
-def render_date_range_report(node_account, start, end, basis, mirror_url, rows, total,
-                              transactions_scanned, cutover, warnings, form_defaults=None):
-    form_html = _forms_html(node=node_account, start=start, end=end, basis=basis) if form_defaults is not None else ""
+def render_date_range_report(node_account, start, end, mirror_url, rows, total, warnings, form_defaults=None):
+    form_html = _forms_html(node=node_account, start=start, end=end) if form_defaults is not None else ""
     generated_at = datetime.now(timezone.utc).isoformat()
     meta = (
         f'<div class="meta">Node account <strong>{_e(node_account)}</strong> &middot; '
-        f'{_e(start)} to {_e(end)} (UTC, end exclusive) &middot; basis: {_e(basis)}<br>'
-        f'Mirror node: {_e(mirror_url)} &middot; generated {_e(generated_at)} &middot; '
-        f'{transactions_scanned} credit transaction(s) scanned</div>'
+        f'{_e(start)} to {_e(end)} (UTC, end exclusive)<br>'
+        f'Mirror node: {_e(mirror_url)} &middot; generated {_e(generated_at)}</div>'
     )
 
-    cutover_html = ""
-    if cutover:
-        cutover_html = (
-            f'<div class="meta">Regime B cutover (first credit to 0.0.802) resolved at '
-            f'{_e(cutover)}</div>'
-        )
-
-    body = meta + cutover_html + _warnings_html(warnings) + _ledger_hero_html(total) + _ledger_table_html(rows, total)
+    body = (
+        meta + _warnings_html(warnings) + _ledger_hero_html(total)
+        + _ledger_table_html(node_account, start, end, rows, total)
+    )
     return _page(f"Node revenue report: {node_account}", body, form_html)
 
 

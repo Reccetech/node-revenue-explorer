@@ -180,7 +180,7 @@ How a live report fills in:
 USD values use Hedera's on-chain HBAR/USD exchange rate (fetched from the
 same mirror node). The "Totals by revenue type" USD column and the daily
 breakdown's "Avg HBAR Price" column use each day's own historical rate; the
-headline total and category tiles above them use the current rate. All are
+headline total above them uses the current rate. All are
 informational conversions, not a price quote or valuation.
 
 `python run.py --dashboard --node-account 0.0.3` opens the dashboard and
@@ -199,7 +199,11 @@ have a specific reason to want `--serve`.
 
 ### Also export the numbers to CSV
 
-Add `--csv income.csv` to either of the above.
+Add `--csv ledger.csv` to a date-range report. The HTML report also has
+**Download CSV** and **Copy table** buttons above the daily ledger: Copy puts
+the whole table on the clipboard ready to paste into Excel or Google Sheets.
+Every cell is a plain number (units are in the column headers), so it pastes
+as numbers, not text.
 
 ### Check whether your node is set up to receive rewards
 
@@ -210,10 +214,6 @@ python run.py --node-account 0.0.3 --check-eligibility
 ### Other flags
 
 - `--no-open` — write the HTML report but don't open a browser.
-- `--split-rewards` — estimate the consensus-node vs. block-node share of the
-  combined daily reward credit.
-- `--basis earned` — date a reward/fee payout by the period it covers
-  instead of the day it was paid (see the docs for why this matters).
 - `--sleep 0.2` — slow down requests if you hit rate limits on the public
   mirror node.
 - `--resolve-boundaries` — find the exact on-chain timestamps where the fee
@@ -222,34 +222,49 @@ python run.py --node-account 0.0.3 --check-eligibility
 - `--max-workers 30` — more concurrent connections for a live fetch (default
   20; live-benchmarked against the public mirror node up to 75 concurrent
   connections with zero errors, with diminishing returns past ~20-30).
-- `--no-progress` — suppress the progress bar for live fetches.
+
+`--basis`, `--split-rewards`, `--earned-window-hours` and `--no-progress`
+are still accepted so older commands keep working, but the daily ledger
+report ignores them (it has no fee/reward split and no long scan).
 
 ## Speed: cache and live fetch
 
-A date-range request checks your local cache in `.cache/` first (anything
-you've fetched before, on this machine, from any directory), and only
-live-fetches whatever it doesn't already have. Only finished UTC days are
-cached, so a partial "today" is never frozen. Only the default view (paid
-basis, rewards not split) is cached; `--basis earned`, `--split-rewards` and
-`--cutover-timestamp` always fetch live, so they can't corrupt later runs.
+The daily ledger report doesn't download individual payments. Each day's net
+HBAR is the change in the account's balance from one day's close to the
+next, outgoing HBAR comes from a scan of the (few) transfers out of the
+account, and incoming is net plus outgoing. That's about two requests per
+day, so a full year takes under a minute. Node 0.0.4 received roughly
+11,000 small payments a day before 2026-02-19, when every transaction still
+paid its node a fee. A full year for it now runs in ~50 seconds with no
+rate-limit retries. The day-close balance is exact to the
+tinybar (the mirror node's nearest balance snapshot, plus every transfer
+between that snapshot and midnight UTC).
 
-Live fetches split the range into day-aligned windows and run them
-concurrently (`--max-workers`, default 20). A window that turns out to be
+Balances, prices and outgoing totals are saved in a local cache in
+`.cache/` (on this machine, from any directory), so running the same or an
+overlapping range again only fetches what's new. Only finished UTC days are
+cached, so a partial "today" is never frozen.
+
+The dashboard's **classified breakdown** is different: it has to sort each
+payment by type, so it does read every one. It splits the range into
+day-aligned windows fetched concurrently, and a window that turns out to be
 heavy splits itself further, so one busy day doesn't become one long
-sequential chain. Measured against live mainnet: a 3-day fetch for 0.0.3 went
-from ~15s to under 2s. A node with heavy bot traffic is still bounded by the
+sequential chain. A node with heavy bot traffic is still bounded by the
 mirror node's throughput (Dentons, 0.0.18, has about 2 million credits over
-two months).
+two months), which is why the gross ledger doesn't work this way.
 
 ## Output
 
 Every run writes a self-contained HTML file into `reports/` — no external
 CSS/JS, so it opens correctly even with no internet connection. `--csv` adds
 the same data as a CSV file. Both show a **daily ledger**: for each day,
-net HBAR received (every credit minus every debit, with no fee/reward/
+net HBAR received (the change in the account's balance, with no fee/reward/
 staking split), that day's HBAR/USD price, the resulting daily income in
 USD, incoming/outgoing HBAR, and the account's balance at the end of that
-day - plus a Total row. This is deliberately the same shape a council
+day (exact, as of midnight UTC) - plus a Total row. If the mirror node
+doesn't return a day's price even after retrying, that cell is left blank
+and a warning at the top of the report lists the day; running the report
+again fills it in. This is deliberately the same shape a council
 member would otherwise build by hand every month in a spreadsheet.
 
 The price is Hedera's own on-chain HBAR/USD exchange rate, valued **on the
@@ -261,7 +276,7 @@ This is a gross figure, not a fee/reward/staking breakdown: every credit
 counts, including ordinary transfers that have nothing to do with hosting
 a node. For the classified breakdown (fee revenue / network reward /
 staking reward / not node income / needs manual review) instead, use
-`--dashboard` or `--serve` - its date-range report has a **View** selector
+`--dashboard` - its date-range report has a **View** selector
 with both "Classified breakdown" and "Daily ledger (gross)", so you can
 switch between the two without re-running anything.
 
@@ -279,6 +294,11 @@ python -m unittest discover -s tests
 ```
 
 Tests run fully offline against mocked mirror node responses.
+
+To check the daily ledger's numbers against live mainnet data, run
+`python live_verification/verify_ledger.py`. It generates reports for a
+repeatable set of random nodes and dates, then recomputes every figure
+independently. See [`live_verification/README.md`](live_verification/README.md).
 
 ## For AI agents
 

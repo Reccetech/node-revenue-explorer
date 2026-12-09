@@ -9,7 +9,7 @@ mixed-content issues - see PRD section 4 for why a pure client-side browser
 tool was ruled out originally; a same-origin local server sidesteps that.
 
 Each request runs the same cache/live-fetch pipeline the CLI uses
-(income.income_by_day / income.lookup_transaction), so a request that needs
+(ledger.build_ledger / income.lookup_transaction), so a request that needs
 data beyond the local cache will make the browser wait while it live-fetches
 - progress is printed to the terminal the server was started from, same as
 the CLI.
@@ -21,8 +21,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from . import boundaries, html_report, mirror
-from .income import default_date_range, income_by_day, lookup_transaction
-from .ledger import build_ledger
+from .income import default_date_range, lookup_transaction
+from .ledger import build_ledger, ledger_warnings
 
 DEFAULT_PORT = 8765
 
@@ -61,21 +61,10 @@ class Handler(BaseHTTPRequestHandler):
         default_start, default_end = default_date_range()
         start = params.get("start") or default_start
         end = params.get("end") or default_end
-        basis = params.get("basis") or "paid"
-        cutover = boundaries.KNOWN_REGIME_B_CUTOVER
-
-        totals, scanned = income_by_day(node_account, start, end, cutover, basis=basis)
-        rows, total = build_ledger(node_account, start, end, totals)
-        warnings = []
-        if any(stream == "fees_and_rewards_combined" for (_, stream) in totals):
-            warnings.append(
-                "Some credits debited both 0.0.802 and 0.0.801 in the same transaction "
-                "(fees_and_rewards_combined). This is not expected under the current design "
-                "and needs manual review."
-            )
+        rows, total = build_ledger(node_account, start, end)
         return html_report.render_date_range_report(
-            node_account, start, end, basis, mirror.MIRROR, rows, total, scanned, cutover, warnings,
-            form_defaults={"node": node_account, "start": start, "end": end, "basis": basis},
+            node_account, start, end, mirror.MIRROR, rows, total, ledger_warnings(total),
+            form_defaults={"node": node_account, "start": start, "end": end},
         )
 
     def _handle_transaction(self, params):
